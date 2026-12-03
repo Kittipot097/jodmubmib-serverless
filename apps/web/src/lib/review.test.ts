@@ -1,0 +1,86 @@
+import { describe, expect, it } from "vitest";
+import type { ReceiptDocument } from "@jodmubmib/domain";
+import { createInMemoryStore } from "./document-store";
+import { confirmReview, parseReviewInput, type ReviewInput } from "./review";
+
+const NOW = new Date("2026-12-03T10:00:00.000Z");
+const needsReview: ReceiptDocument = {
+  status: "needs_review",
+  id: "d1",
+  userId: "u1",
+  imageKey: "k",
+  uploadedAt: "2026-12-01T00:00:00.000Z",
+  extracted: {
+    service_date: "2026-12-01",
+    garage_name: null,
+    mileage: 40000,
+    total_amount: 500,
+    items: [{ category: "part", name: "Oil filter", qty: 1, unit_price: 250 }],
+  },
+};
+const input: ReviewInput = { service_date: "2026-12-01", garage_name: " ", mileage: "40,100", total_amount: "500" };
+
+describe("parseReviewInput", () => {
+  it("normalises blanks to null and strips thousands separators", () => {
+    const r = parseReviewInput(input, []);
+    expect(r).toEqual({
+      ok: true,
+      value: { service_date: "2026-12-01", garage_name: null, mileage: 40100, total_amount: 500, items: [] },
+    });
+  });
+
+  it("reports non-numeric values per field", () => {
+    const r = parseReviewInput({ ...input, mileage: "abc", total_amount: "x" }, []);
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(Object.keys(r.error.fieldErrors).sort()).toEqual(["mileage", "total_amount"]);
+  });
+
+  it("maps schema violations back to form fields", () => {
+    const r = parseReviewInput({ ...input, service_date: "1/12/2026", mileage: "-5" }, []);
+    expect(r.ok).toBe(false);
+    if (!r.ok) {
+      expect(r.error.fieldErrors.service_date).toMatch(/YYYY-MM-DD/);
+      expect(r.error.fieldErrors.mileage).toMatch(/whole number/);
+    }
+  });
+});
+
+describe("confirmReview", () => {
+  it("confirms, persists, and keeps the extracted line items", async () => {
+    const store = createInMemoryStore([needsReview]);
+    const r = await confirmReview(store, "u1", "d1", input, NOW);
+    expect(r.ok).toBe(true);
+    const saved = await store.get("u1", "d1");
+    expect(saved).toMatchObject({ status: "confirmed", confirmedAt: NOW.toISOString() });
+    if (saved?.status === "confirmed") expect(saved.data.items).toHaveLength(1);
+  });
+
+  it("does not leak another user's document", async () => {
+    const store = createInMemoryStore([needsReview]);
+    expect(await confirmReview(store, "someone-else", "d1", input, NOW)).toEqual({
+      ok: false,
+      error: { kind: "not_found" },
+    });
+  });
+
+  it("rejects a second confirmation", async () => {
+    const store = createInMemoryStore([needsReview]);
+    await confirmReview(store, "u1", "d1", input, NOW);
+    const again = await confirmReview(store, "u1", "d1", input, NOW);
+    expect(again).toEqual({ ok: false, error: { kind: "invalid_transition", from: "confirmed", to: "confirmed" } });
+  });
+
+  it("requires mileage before confirming", async () => {
+    const store = createInMemoryStore([needsReview]);
+    const r = await confirmReview(store, "u1", "d1", { ...input, mileage: "" }, NOW);
+    expect(r).toEqual({ ok: false, error: { kind: "missing_required_field", field: "mileage" } });
+    expect((await store.get("u1", "d1"))?.status).toBe("needs_review");
+  });
+
+  it("lists only the caller's documents, newest first", async () => {
+    const older: ReceiptDocument = { ...needsReview, id: "d0", uploadedAt: "2026-11-01T00:00:00.000Z" };
+    const other: ReceiptDocument = { ...needsReview, id: "dx", userId: "u2" };
+    const store = createInMemoryStore([older, needsReview, other]);
+    expect((await store.list("u1")).map((d) => d.id)).toEqual(["d1", "d0"]);
+  });
+});
