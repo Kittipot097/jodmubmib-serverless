@@ -11,3 +11,5 @@ cdk.out/
 .DS_Store
 # personal interview notes (mentions employer work) — never published
 .private/
+# written by `next dev` (Next.js agent rules); generated, so not part of the repo
+apps/web/AGENTS.md

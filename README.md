@@ -13,7 +13,7 @@ decisions written down as ADRs.
 | Step | Scope | State |
 |---|---|---|
 | 1 | Monorepo, typed domain model, unit tests, CI gates, web UI on an in-memory store | ✅ done |
-| 2 | Single-table DynamoDB design + AppSync GraphQL API with JS resolvers, provisioned with CDK | 🚧 API deployed and smoke-tested; web app still on the in-memory store |
+| 2 | Single-table DynamoDB design + AppSync GraphQL API with JS resolvers, provisioned with CDK; web app reads and confirms through AppSync | ✅ done |
 | 3 | S3 upload → Bedrock extraction (structured output, guardrails) → DynamoDB Streams / EventBridge → idempotent reminder creation | planned |
 | 4 | Accessibility pass (axe in Playwright E2E), architecture diagram, remaining ADRs | planned |
 
@@ -28,9 +28,11 @@ S3 upload ─► Lambda: extract ─► Bedrock (tool-use JSON) ──┘ writes
 DynamoDB Stream (status → confirmed) ─► EventBridge ─► Lambda: create reminder (idempotent)
 ```
 
-Today (step 1) the web app talks to an in-memory `DocumentStore`
-([`apps/web/src/lib/document-store.ts`](apps/web/src/lib/document-store.ts)); step 2 replaces it
-with an AppSync adapter behind the same interface.
+The web app depends on a `DocumentStore` port
+([`apps/web/src/lib/document-store.ts`](apps/web/src/lib/document-store.ts)) with two adapters:
+AppSync ([`appsync-store.ts`](apps/web/src/lib/appsync-store.ts), requests signed with SigV4) and
+in-memory sample data. Setting `APPSYNC_URL` selects AppSync. Both adapters enforce the same
+rule: a confirmation is saved only if the receipt is still waiting for review.
 
 ## Repository layout
 
@@ -50,6 +52,8 @@ docs/adr          Architecture Decision Records
 - **Impossible states are unrepresentable.** A receipt's lifecycle
   (`uploaded → extracting → needs_review → confirmed | failed`) is a discriminated union, so a
   confirmed document without data cannot be built (`packages/domain/src/document.ts`).
+- **API responses are parsed, not cast.** The AppSync adapter converts each GraphQL document to
+  the domain shape with zod and validates it with the domain's own schema before the UI sees it.
 - **Model output is untrusted input.** Extraction results are parsed with zod (`parseReceipt`);
   every field is nullable so the model can say "not found" instead of guessing.
 - **The server/client boundary is deliberate.** Pages are Server Components; only the review form
@@ -70,9 +74,12 @@ Requires Node 24 and pnpm (via Corepack).
 ```bash
 corepack enable pnpm
 pnpm install
-pnpm dev            # http://localhost:3000
+pnpm dev            # http://localhost:3000, in-memory sample data
 pnpm check          # lint + typecheck + tests with coverage thresholds + cdk synth (as in CI)
 ```
+
+To run the web app against the deployed API, put the stack's `GraphqlUrl` output in
+`apps/web/.env.local` (see [`.env.example`](apps/web/.env.example)) and sign in with `aws login`.
 
 ### Infrastructure (`packages/infra`)
 
