@@ -2,14 +2,12 @@ import "server-only";
 import {
   confirmDocument,
   err,
-  ok,
   parseReceipt,
   type ReceiptData,
-  type ReceiptDocument,
   type Result,
   type TransitionError,
 } from "@jodmubmib/domain";
-import type { DocumentStore } from "./document-store";
+import type { ConfirmedDocument, DocumentStore, SaveConflict } from "./document-store";
 
 export type ReviewInput = {
   service_date: string;
@@ -20,6 +18,7 @@ export type ReviewInput = {
 
 export type ReviewError =
   | { kind: "not_found" }
+  | SaveConflict
   | { kind: "invalid_input"; fieldErrors: Partial<Record<keyof ReviewInput, string>> }
   | TransitionError;
 
@@ -79,7 +78,7 @@ export async function confirmReview(
   documentId: string,
   input: ReviewInput,
   now: Date,
-): Promise<Result<Extract<ReceiptDocument, { status: "confirmed" }>, ReviewError>> {
+): Promise<Result<ConfirmedDocument, ReviewError>> {
   const doc = await store.get(userId, documentId);
   if (!doc) return err({ kind: "not_found" });
   if (doc.status !== "needs_review") {
@@ -92,6 +91,7 @@ export async function confirmReview(
   const confirmed = confirmDocument(doc, reviewed.value, now.toISOString());
   if (!confirmed.ok) return confirmed;
 
-  await store.save(confirmed.value);
-  return ok(confirmed.value);
+  // The store re-checks the status atomically; between our read and this write another request
+  // may have confirmed the same receipt.
+  return store.saveConfirmation(confirmed.value);
 }

@@ -203,9 +203,18 @@ importers:
 
   apps/web:
     dependencies:
+      '@aws-crypto/sha256-js':
+        specifier: ^5.2.0
+        version: 5.2.0
+      '@aws-sdk/credential-providers':
+        specifier: 3.1185.0
+        version: 3.1185.0
       '@jodmubmib/domain':
         specifier: workspace:*
         version: link:../../packages/domain
+      '@smithy/signature-v4':
+        specifier: 5.7.6
+        version: 5.7.6
       next:
         specifier: 16.4.6
         version: 16.4.6(@types/node@24.19.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -218,6 +227,9 @@ importers:
       server-only:
         specifier: ^0.0.1
         version: 0.0.1
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
     devDependencies:
       '@tailwindcss/postcss':
         specifier: ^4.3.5

@@ -1,14 +1,25 @@
 import "server-only";
-import { sampleDocuments, type ReceiptDocument } from "@jodmubmib/domain";
+import { err, ok, sampleDocuments, type ReceiptDocument, type Result } from "@jodmubmib/domain";
+
+export type ConfirmedDocument = Extract<ReceiptDocument, { status: "confirmed" }>;
+
+/** The stored document is no longer `needs_review`, e.g. another request confirmed it first. */
+export type SaveConflict = { kind: "conflict" };
 
 /**
- * Persistence port. W1 ships an in-memory adapter seeded with sample data;
- * W2 swaps in an AppSync/DynamoDB adapter behind the same interface.
+ * Persistence port. Two adapters implement it: in memory (no AWS needed) and AppSync
+ * (`appsync-store.ts`). Pick one with the APPSYNC_URL environment variable (see `documentStore`).
  */
 export interface DocumentStore {
+  /** The user's documents, newest first. */
   list(userId: string): Promise<ReceiptDocument[]>;
+  /** One document, or null if it does not exist for this user. */
   get(userId: string, id: string): Promise<ReceiptDocument | null>;
-  save(doc: ReceiptDocument): Promise<void>;
+  /**
+   * Persist a confirmation, but only if the stored document is still `needs_review`. Returns the
+   * stored document, which may differ from the argument (AppSync sets `confirmedAt` server-side).
+   */
+  saveConfirmation(doc: ConfirmedDocument): Promise<Result<ConfirmedDocument, SaveConflict>>;
 }
 
 export function createInMemoryStore(seed: ReceiptDocument[] = sampleDocuments): DocumentStore {
@@ -23,15 +34,33 @@ export function createInMemoryStore(seed: ReceiptDocument[] = sampleDocuments): 
       const doc = docs.get(id);
       return doc && doc.userId === userId ? structuredClone(doc) : null;
     },
-    async save(doc) {
+    async saveConfirmation(doc) {
+      // Same rule as the DynamoDB condition expression, so both adapters behave alike.
+      const current = docs.get(doc.id);
+      if (current?.userId !== doc.userId || current.status !== "needs_review") return err({ kind: "conflict" });
       docs.set(doc.id, structuredClone(doc));
+      return ok(structuredClone(doc));
     },
   };
 }
 
-// Module-level singleton so data survives between requests in `next dev`.
-const globalForStore = globalThis as unknown as { __documentStore?: DocumentStore };
-export const documentStore: DocumentStore = (globalForStore.__documentStore ??= createInMemoryStore());
+async function createStoreFromEnv(): Promise<DocumentStore> {
+  const url = process.env.APPSYNC_URL;
+  if (!url) return createInMemoryStore();
+  const [{ createAppSyncStore }, { createSignedTransport }] = await Promise.all([
+    import("./appsync-store"),
+    import("./appsync-transport"),
+  ]);
+  return createAppSyncStore(createSignedTransport({ url, region: process.env.AWS_REGION ?? "ap-southeast-1" }));
+}
+
+// Module-level singleton so in-memory data survives between requests in `next dev`.
+const globalForStore = globalThis as unknown as { __documentStore?: Promise<DocumentStore> };
+
+/** APPSYNC_URL set → the deployed AppSync API; otherwise the in-memory sample data. */
+export function documentStore(): Promise<DocumentStore> {
+  return (globalForStore.__documentStore ??= createStoreFromEnv());
+}
 
 /** Until auth lands, every request acts as the demo user. */
 export const DEMO_USER_ID = "user_demo";

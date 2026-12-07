@@ -84,5 +84,7 @@ function summary(state: Extract<ConfirmState, { status: "error" }>): string {
       return "This receipt no longer exists.";
     case "invalid_transition":
       return "This receipt has already been processed.";
+    case "conflict":
+      return "This receipt was just updated elsewhere. Go back to the list to see its current state.";
   }
 }

@@ -15,7 +15,7 @@ const field = (fd: FormData, name: keyof ReviewInput | "documentId"): string => 
 export async function confirmAction(_prev: ConfirmState, formData: FormData): Promise<ConfirmState> {
   const documentId = field(formData, "documentId");
   const result = await confirmReview(
-    documentStore,
+    await documentStore(),
     DEMO_USER_ID,
     documentId,
     {

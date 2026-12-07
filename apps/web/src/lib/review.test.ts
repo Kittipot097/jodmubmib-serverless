@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ReceiptDocument } from "@jodmubmib/domain";
-import { createInMemoryStore } from "./document-store";
+import { createInMemoryStore, type DocumentStore } from "./document-store";
 import { confirmReview, parseReviewInput, type ReviewInput } from "./review";
 
 const NOW = new Date("2026-12-03T10:00:00.000Z");
@@ -82,5 +82,25 @@ describe("confirmReview", () => {
     const other: ReceiptDocument = { ...needsReview, id: "dx", userId: "u2" };
     const store = createInMemoryStore([older, needsReview, other]);
     expect((await store.list("u1")).map((d) => d.id)).toEqual(["d1", "d0"]);
+  });
+
+  it("reports a conflict when another request confirmed the receipt between read and write", async () => {
+    // The read sees needs_review, but the conditional write fails: a lost race.
+    const racing: DocumentStore = {
+      list: async () => [needsReview],
+      get: async () => needsReview,
+      saveConfirmation: async () => ({ ok: false, error: { kind: "conflict" } }),
+    };
+    expect(await confirmReview(racing, "u1", "d1", input, NOW)).toEqual({ ok: false, error: { kind: "conflict" } });
+  });
+});
+
+describe("in-memory saveConfirmation", () => {
+  it("refuses to overwrite a document that is no longer needs_review, like the DynamoDB condition", async () => {
+    const store = createInMemoryStore([needsReview]);
+    const r = await confirmReview(store, "u1", "d1", input, NOW);
+    if (!r.ok) throw new Error("first confirm should succeed");
+    expect(await store.saveConfirmation(r.value)).toEqual({ ok: false, error: { kind: "conflict" } });
+    expect(await store.saveConfirmation({ ...r.value, userId: "u2" })).toEqual({ ok: false, error: { kind: "conflict" } });
   });
 });

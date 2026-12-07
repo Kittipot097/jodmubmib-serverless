@@ -1,11 +1,14 @@
 import Link from "next/link";
+import { connection } from "next/server";
 import { reminderFromConfirmed, type ReceiptDocument } from "@jodmubmib/domain";
 import { StatusBadge } from "@/components/StatusBadge";
 import { DEMO_USER_ID, documentStore } from "@/lib/document-store";
 
 // Server Component: data is fetched on the server; no client JS is shipped for this list.
 export default async function HomePage() {
-  const docs = await documentStore.list(DEMO_USER_ID);
+  // Render per request: the data lives in DynamoDB, not in the build output.
+  await connection();
+  const docs = await (await documentStore()).list(DEMO_USER_ID);
   const reminders = docs
     .filter((d): d is Extract<ReceiptDocument, { status: "confirmed" }> => d.status === "confirmed")
     .map(reminderFromConfirmed)

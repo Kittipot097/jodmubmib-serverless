@@ -1,0 +1,108 @@
+import { describe, expect, it, vi } from "vitest";
+import { CONFIRM_DOCUMENT, GET_DOCUMENT, LIST_DOCUMENTS, createAppSyncStore, type GraphqlTransport } from "./appsync-store";
+import type { ConfirmedDocument } from "./document-store";
+
+const gqlData = {
+  serviceDate: "2026-11-28",
+  garageName: null,
+  mileage: 52_310,
+  totalAmount: 3_400,
+  items: [{ category: "PART", name: "Front brake pads", qty: 1, unitPrice: 2_600 }],
+};
+const domainData = {
+  service_date: "2026-11-28",
+  garage_name: null,
+  mileage: 52_310,
+  total_amount: 3_400,
+  items: [{ category: "part", name: "Front brake pads", qty: 1, unit_price: 2_600 }],
+} as const;
+const base = { id: "doc_02", imageKey: "uploads/user_demo/doc_02.jpg", uploadedAt: "2026-11-28T09:40:00.000Z" };
+
+/** A transport that answers each operation with the next queued response. */
+function fakeTransport(...responses: Awaited<ReturnType<GraphqlTransport>>[]) {
+  const send = vi.fn<GraphqlTransport>();
+  for (const r of responses) send.mockResolvedValueOnce(r);
+  return send;
+}
+
+describe("AppSync store", () => {
+  it("maps every GraphQL document type to the domain union, adding the caller's user id", async () => {
+    const send = fakeTransport({
+      data: {
+        documents: {
+          items: [
+            { __typename: "UploadedDocument", ...base, id: "a" },
+            { __typename: "ExtractingDocument", ...base, id: "b", attempt: 2 },
+            { __typename: "NeedsReviewDocument", ...base, id: "c", extracted: gqlData },
+            { __typename: "ConfirmedDocument", ...base, id: "d", data: gqlData, confirmedAt: "2026-12-07T00:00:00.000Z" },
+            { __typename: "FailedDocument", ...base, id: "e", reason: "unreadable", retryable: false },
+          ],
+          nextToken: null,
+        },
+      },
+    });
+    const docs = await createAppSyncStore(send).list("user_demo");
+
+    expect(send).toHaveBeenCalledWith(LIST_DOCUMENTS, { userId: "user_demo", nextToken: null });
+    expect(docs.map((d) => d.status)).toEqual(["uploaded", "extracting", "needs_review", "confirmed", "failed"]);
+    expect(docs.every((d) => d.userId === "user_demo")).toBe(true);
+    expect(docs[2]).toMatchObject({ status: "needs_review", extracted: domainData });
+  });
+
+  it("follows nextToken until the last page", async () => {
+    const send = fakeTransport(
+      { data: { documents: { items: [{ __typename: "UploadedDocument", ...base, id: "a" }], nextToken: "t1" } } },
+      { data: { documents: { items: [{ __typename: "UploadedDocument", ...base, id: "b" }], nextToken: null } } },
+    );
+    const docs = await createAppSyncStore(send).list("u1");
+    expect(docs.map((d) => d.id)).toEqual(["a", "b"]);
+    expect(send).toHaveBeenLastCalledWith(LIST_DOCUMENTS, { userId: "u1", nextToken: "t1" });
+  });
+
+  it("returns null for a document that does not exist for this user", async () => {
+    const send = fakeTransport({ data: { document: null } });
+    expect(await createAppSyncStore(send).get("u1", "doc_02")).toBeNull();
+    expect(send).toHaveBeenCalledWith(GET_DOCUMENT, { userId: "u1", id: "doc_02" });
+  });
+
+  it("rejects a response that breaks the contract instead of passing it on", async () => {
+    const send = fakeTransport({
+      data: { document: { __typename: "NeedsReviewDocument", ...base, extracted: { ...gqlData, mileage: -1 } } },
+    });
+    await expect(createAppSyncStore(send).get("u1", "doc_02")).rejects.toThrow(/does not match the contract/);
+  });
+
+  it("surfaces GraphQL errors as exceptions", async () => {
+    const send = fakeTransport({ errors: [{ message: "boom", errorType: "DynamoDB:ProvisionedThroughputExceededException" }] });
+    await expect(createAppSyncStore(send).get("u1", "doc_02")).rejects.toThrow(/GetDocument failed/);
+  });
+
+  describe("saveConfirmation", () => {
+    const confirmed: ConfirmedDocument = {
+      ...base,
+      userId: "u1",
+      status: "confirmed",
+      data: { ...domainData, items: [...domainData.items] },
+      confirmedAt: "2026-12-07T00:00:00.000Z",
+    };
+
+    it("sends the reviewed data in the API's shape and returns the stored document", async () => {
+      const send = fakeTransport({
+        data: { confirmDocument: { __typename: "ConfirmedDocument", ...base, data: gqlData, confirmedAt: "2026-12-07T00:00:05.000Z" } },
+      });
+      const result = await createAppSyncStore(send).saveConfirmation(confirmed);
+
+      expect(send).toHaveBeenCalledWith(CONFIRM_DOCUMENT, { userId: "u1", id: "doc_02", data: gqlData });
+      // confirmedAt is the server's clock, not ours.
+      expect(result).toEqual({ ok: true, value: { ...confirmed, confirmedAt: "2026-12-07T00:00:05.000Z" } });
+    });
+
+    it("reports a lost race as a conflict", async () => {
+      const send = fakeTransport({
+        data: null,
+        errors: [{ message: "Receipt does not exist or is not waiting for review", errorType: "InvalidTransition" }],
+      });
+      expect(await createAppSyncStore(send).saveConfirmation(confirmed)).toEqual({ ok: false, error: { kind: "conflict" } });
+    });
+  });
+});

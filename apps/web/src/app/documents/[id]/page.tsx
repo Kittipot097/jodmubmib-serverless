@@ -6,7 +6,7 @@ import { DEMO_USER_ID, documentStore } from "@/lib/document-store";
 
 export default async function DocumentPage({ params }: PageProps<"/documents/[id]">) {
   const { id } = await params;
-  const doc = await documentStore.get(DEMO_USER_ID, id);
+  const doc = await (await documentStore()).get(DEMO_USER_ID, id);
   if (!doc) notFound();
 
   return (
