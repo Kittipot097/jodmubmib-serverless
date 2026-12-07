@@ -1,0 +1,91 @@
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { CfnOutput, RemovalPolicy, Stack, type StackProps } from "aws-cdk-lib";
+import * as appsync from "aws-cdk-lib/aws-appsync";
+import * as dynamodb from "aws-cdk-lib/aws-dynamodb";
+import * as iam from "aws-cdk-lib/aws-iam";
+import * as logs from "aws-cdk-lib/aws-logs";
+import type { Construct } from "constructs";
+import { bundleResolver } from "./bundle";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+
+/**
+ * Every resolver is a unit resolver on the table; the file name is `<Type>.<field>.ts`.
+ * `actions` lists the DynamoDB calls the resolver makes, and the data source role is granted
+ * exactly the union of them.
+ */
+const RESOLVERS = [
+  { typeName: "Query", fieldName: "documents", actions: ["dynamodb:Query"] },
+  { typeName: "Query", fieldName: "document", actions: ["dynamodb:GetItem"] },
+  { typeName: "Mutation", fieldName: "confirmDocument", actions: ["dynamodb:UpdateItem"] },
+] as const;
+
+export class JodMubMibStack extends Stack {
+  readonly table: dynamodb.TableV2;
+  readonly api: appsync.GraphqlApi;
+
+  constructor(scope: Construct, id: string, props?: StackProps) {
+    super(scope, id, props);
+
+    // Single table, keys from docs/data-model.md.
+    this.table = new dynamodb.TableV2(this, "Table", {
+      partitionKey: { name: "PK", type: dynamodb.AttributeType.STRING },
+      sortKey: { name: "SK", type: dynamodb.AttributeType.STRING },
+      billing: dynamodb.Billing.onDemand(),
+      pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true },
+      // Portfolio stack: `cdk destroy` must leave nothing billable behind.
+      // A production table would use RETAIN and deletion protection.
+      removalPolicy: RemovalPolicy.DESTROY,
+    });
+
+    this.api = new appsync.GraphqlApi(this, "Api", {
+      name: "jodmubmib",
+      definition: appsync.Definition.fromFile(path.join(here, "..", "schema.graphql")),
+      // IAM only: no API keys. Callers are server-side and sign requests with SigV4.
+      authorizationConfig: {
+        defaultAuthorization: { authorizationType: appsync.AuthorizationType.IAM },
+      },
+      // GraphqlApi always manages the log group through a deploy-time LogRetention function;
+      // a separately declared LogGroup would collide with it.
+      logConfig: { fieldLogLevel: appsync.FieldLogLevel.ERROR, retention: logs.RetentionDays.ONE_WEEK },
+    });
+
+    // L1 constructs on purpose: the L2 `addDynamoDbDataSource` always grants read/write on the
+    // whole table (Scan, DeleteItem, BatchWriteItem...). This role gets only what the resolvers use.
+    const tableSourceRole = new iam.Role(this, "TableSourceRole", {
+      assumedBy: new iam.ServicePrincipal("appsync.amazonaws.com"),
+      description: "AppSync data source for the JodMubMib table",
+    });
+    tableSourceRole.addToPolicy(
+      new iam.PolicyStatement({
+        actions: [...new Set(RESOLVERS.flatMap((r) => r.actions))].sort(),
+        resources: [this.table.tableArn],
+      }),
+    );
+    const tableSource = new appsync.CfnDataSource(this, "TableSource", {
+      apiId: this.api.apiId,
+      name: "Table",
+      type: "AMAZON_DYNAMODB",
+      serviceRoleArn: tableSourceRole.roleArn,
+      dynamoDbConfig: { tableName: this.table.tableName, awsRegion: this.region },
+    });
+
+    for (const { typeName, fieldName } of RESOLVERS) {
+      const resolver = new appsync.CfnResolver(this, `${typeName}${fieldName}Resolver`, {
+        apiId: this.api.apiId,
+        typeName,
+        fieldName,
+        kind: "UNIT",
+        dataSourceName: tableSource.attrName,
+        runtime: { name: "APPSYNC_JS", runtimeVersion: "1.0.0" },
+        code: bundleResolver(path.join(here, "resolvers", `${typeName}.${fieldName}.ts`)),
+      });
+      this.api.addSchemaDependency(resolver);
+    }
+
+    new CfnOutput(this, "GraphqlUrl", { value: this.api.graphqlUrl });
+    new CfnOutput(this, "ApiId", { value: this.api.apiId });
+    new CfnOutput(this, "TableName", { value: this.table.tableName });
+  }
+}

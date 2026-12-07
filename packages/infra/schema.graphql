@@ -1,0 +1,107 @@
+schema {
+  query: Query
+  mutation: Mutation
+}
+
+# Authorization is AWS_IAM. The API is a backend for the web app's server, which owns the user
+# session and passes the caller's userId; browsers never call it directly. See ADR 0002.
+type Query {
+  "A user's receipts, newest first (access pattern 1)."
+  documents(userId: ID!, limit: Int, nextToken: String): DocumentConnection!
+  "One receipt, or null if it does not exist for this user (access pattern 2)."
+  document(userId: ID!, id: ID!): ReceiptDocument
+}
+
+type Mutation {
+  """
+  Confirm a receipt the user has reviewed (access pattern 3). Fails with errorType
+  InvalidTransition unless the receipt is currently NeedsReviewDocument.
+  """
+  confirmDocument(userId: ID!, id: ID!, data: ConfirmReceiptInput!): ConfirmedDocument!
+}
+
+type DocumentConnection {
+  items: [ReceiptDocument!]!
+  nextToken: String
+}
+
+# The receipt lifecycle is a discriminated union in the domain package. In GraphQL each state is
+# its own type, so a client cannot read `data` from a receipt that has not been confirmed.
+interface ReceiptDocument {
+  id: ID!
+  imageKey: String!
+  uploadedAt: AWSDateTime!
+}
+
+type UploadedDocument implements ReceiptDocument {
+  id: ID!
+  imageKey: String!
+  uploadedAt: AWSDateTime!
+}
+
+type ExtractingDocument implements ReceiptDocument {
+  id: ID!
+  imageKey: String!
+  uploadedAt: AWSDateTime!
+  attempt: Int!
+}
+
+type NeedsReviewDocument implements ReceiptDocument {
+  id: ID!
+  imageKey: String!
+  uploadedAt: AWSDateTime!
+  extracted: ReceiptData!
+}
+
+type ConfirmedDocument implements ReceiptDocument {
+  id: ID!
+  imageKey: String!
+  uploadedAt: AWSDateTime!
+  data: ReceiptData!
+  confirmedAt: AWSDateTime!
+}
+
+type FailedDocument implements ReceiptDocument {
+  id: ID!
+  imageKey: String!
+  uploadedAt: AWSDateTime!
+  reason: String!
+  retryable: Boolean!
+}
+
+enum ItemCategory {
+  PART
+  LABOR
+}
+
+# Every field is nullable: the extraction model returns null rather than guessing.
+type ReceiptData {
+  serviceDate: AWSDate
+  garageName: String
+  mileage: Int
+  totalAmount: Float
+  items: [ReceiptItem!]!
+}
+
+type ReceiptItem {
+  category: ItemCategory!
+  name: String!
+  qty: Float
+  unitPrice: Float
+}
+
+# Confirming needs a service date and a mileage reading; the input type makes that a schema rule.
+input ConfirmReceiptInput {
+  serviceDate: AWSDate!
+  garageName: String
+  mileage: Int!
+  totalAmount: Float
+  items: [ReceiptItemInput!]!
+}
+
+input ReceiptItemInput {
+  category: ItemCategory!
+  name: String!
+  qty: Float
+  unitPrice: Float
+}

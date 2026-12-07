@@ -1,0 +1,11 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "types": ["node"],
+    // aws-cdk-lib's jsii-generated types declare optional props as `prop?: T` but implement them
+    // as `T | undefined`, which fails under this flag (e.g. passing a Table where ITable is
+    // expected). Kept on in every other package.
+    "exactOptionalPropertyTypes": false
+  },
+  "include": ["bin", "src", "test", "vitest.config.ts"]
+}
