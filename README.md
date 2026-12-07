@@ -13,7 +13,7 @@ decisions written down as ADRs.
 | Step | Scope | State |
 |---|---|---|
 | 1 | Monorepo, typed domain model, unit tests, CI gates, web UI on an in-memory store | ✅ done |
-| 2 | Single-table DynamoDB design + AppSync GraphQL API with JS resolvers, provisioned with CDK | 🚧 infrastructure written and tested, not yet deployed |
+| 2 | Single-table DynamoDB design + AppSync GraphQL API with JS resolvers, provisioned with CDK | 🚧 API deployed and smoke-tested; web app still on the in-memory store |
 | 3 | S3 upload → Bedrock extraction (structured output, guardrails) → DynamoDB Streams / EventBridge → idempotent reminder creation | planned |
 | 4 | Accessibility pass (axe in Playwright E2E), architecture diagram, remaining ADRs | planned |
 
@@ -80,6 +80,7 @@ pnpm check          # lint + typecheck + tests with coverage thresholds + cdk sy
 pnpm --filter @jodmubmib/infra synth          # synthesise the CloudFormation template (no AWS access)
 pnpm --filter @jodmubmib/infra test:evaluate  # run resolvers in AppSync's runtime (needs AWS credentials)
 pnpm --filter @jodmubmib/infra deploy         # deploy to ap-southeast-1 (after `cdk bootstrap`)
+pnpm --filter @jodmubmib/infra smoke          # seed demo data and exercise every access pattern via AppSync
 pnpm --filter @jodmubmib/infra destroy        # remove everything again
 ```
 

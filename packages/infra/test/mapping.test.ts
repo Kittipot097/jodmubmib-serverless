@@ -5,6 +5,7 @@ import {
   confirmInputProblem,
   fromConfirmInput,
   pageSize,
+  toDocumentItem,
   toGqlDocument,
   toGqlReceiptData,
   type ConfirmReceiptInput,
@@ -25,6 +26,13 @@ describe("keys", () => {
     expect(userPk("u1")).toBe("USER#u1");
     expect(documentSk("doc_01")).toBe("DOC#doc_01");
     expect(reminderSk("doc_01")).toBe("REMINDER#doc_01");
+  });
+});
+
+describe("toDocumentItem", () => {
+  it("adds the keys and entity type to the domain object", () => {
+    const doc: ReceiptDocument = { ...base, status: "uploaded" };
+    expect(toDocumentItem(doc)).toEqual({ ...doc, PK: "USER#user_demo", SK: "DOC#doc_x", entity: "Document" });
   });
 });
 

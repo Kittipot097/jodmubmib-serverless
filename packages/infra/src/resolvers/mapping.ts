@@ -2,10 +2,15 @@
 // runtime (no regex, no try/catch, no classes), so it is written in a deliberately plain subset
 // of JavaScript, and it is unit tested in Node.
 import type { ReceiptData, ReceiptDocument, ReceiptItem } from "@jodmubmib/domain";
-import type { TableKey } from "./keys";
+import { documentSk, userPk, type TableKey } from "./keys";
 
 /** A document item is the domain object plus its keys (docs/data-model.md). */
 export type DocumentItem = ReceiptDocument & TableKey & { entity: "Document" };
+
+/** Domain document → table item. Used by Node scripts (seeding); resolvers only read items. */
+export function toDocumentItem(doc: ReceiptDocument): DocumentItem {
+  return { ...doc, PK: userPk(doc.userId), SK: documentSk(doc.id), entity: "Document" };
+}
 
 export type GqlItemCategory = "PART" | "LABOR";
 
