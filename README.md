@@ -13,7 +13,7 @@ decisions written down as ADRs.
 | Step | Scope | State |
 |---|---|---|
 | 1 | Monorepo, typed domain model, unit tests, CI gates, web UI on an in-memory store | ✅ done |
-| 2 | Single-table DynamoDB design + AppSync GraphQL API with JS resolvers, provisioned with CDK | planned |
+| 2 | Single-table DynamoDB design + AppSync GraphQL API with JS resolvers, provisioned with CDK | 🚧 infrastructure written and tested, not yet deployed |
 | 3 | S3 upload → Bedrock extraction (structured output, guardrails) → DynamoDB Streams / EventBridge → idempotent reminder creation | planned |
 | 4 | Accessibility pass (axe in Playwright E2E), architecture diagram, remaining ADRs | planned |
 
@@ -37,6 +37,8 @@ with an AppSync adapter behind the same interface.
 ```
 apps/web          Next.js 16 App Router + Tailwind v4
 packages/domain   Pure TypeScript: zod schemas, document lifecycle, reminder rule, eval scoring
+packages/infra    AWS CDK app: DynamoDB table, AppSync API, APPSYNC_JS resolvers
+docs/data-model.md  Access patterns and key design for the DynamoDB table
 docs/adr          Architecture Decision Records
 ```
 
@@ -53,6 +55,13 @@ docs/adr          Architecture Decision Records
 - **The server/client boundary is deliberate.** Pages are Server Components; only the review form
   ships JavaScript. Validation is authoritative on the server (Server Action), not in the browser.
 - **The domain package has no I/O.** An ESLint rule blocks framework and AWS SDK imports there.
+- **Keys come from access patterns.** The table design starts from the list of queries in
+  [docs/data-model.md](docs/data-model.md); lifecycle rules are enforced again at write time with
+  DynamoDB condition expressions, so concurrent requests cannot break them
+  ([ADR 0002](docs/adr/0002-single-table-dynamodb.md)).
+- **Least privilege by default.** The API accepts only IAM-signed requests, and its DynamoDB role
+  can call exactly the three operations the resolvers use
+  ([ADR 0003](docs/adr/0003-appsync-js-resolvers-and-iam-auth.md)).
 
 ## Getting started
 
@@ -62,14 +71,27 @@ Requires Node 24 and pnpm (via Corepack).
 corepack enable pnpm
 pnpm install
 pnpm dev            # http://localhost:3000
-pnpm check          # lint + typecheck + tests with coverage thresholds (same as CI)
+pnpm check          # lint + typecheck + tests with coverage thresholds + cdk synth (as in CI)
 ```
+
+### Infrastructure (`packages/infra`)
+
+```bash
+pnpm --filter @jodmubmib/infra synth          # synthesise the CloudFormation template (no AWS access)
+pnpm --filter @jodmubmib/infra test:evaluate  # run resolvers in AppSync's runtime (needs AWS credentials)
+pnpm --filter @jodmubmib/infra deploy         # deploy to ap-southeast-1 (after `cdk bootstrap`)
+pnpm --filter @jodmubmib/infra destroy        # remove everything again
+```
+
+Everything is on-demand or free-tier sized; an idle deployment costs close to nothing.
 
 ## Quality gates
 
-CI (`.github/workflows/ci.yml`) runs on every pull request: ESLint (typescript-eslint strict),
-`tsc` with `strict`, `noUncheckedIndexedAccess` and `exactOptionalPropertyTypes`, Vitest with a
-coverage threshold on the domain package (90% lines), and a production build.
+CI (`.github/workflows/ci.yml`) runs on every pull request: ESLint (typescript-eslint strict, plus
+the AppSync plugin for resolver code), `tsc` with `strict`, `noUncheckedIndexedAccess` and
+`exactOptionalPropertyTypes` (off in `packages/infra` only, because `aws-cdk-lib`'s types do not
+support it), Vitest with coverage thresholds (90% lines on the domain and infra
+packages), a production build, and `cdk synth` with CDK assertion tests on the template.
 Commits follow [Conventional Commits](https://www.conventionalcommits.org/).
 
 ## Background
