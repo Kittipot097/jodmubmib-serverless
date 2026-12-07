@@ -6,6 +6,7 @@
     "lint": {},
     "typecheck": { "dependsOn": ["^typecheck"] },
     "test": {},
-    "test:coverage": { "outputs": ["coverage/**"] }
+    "test:coverage": { "outputs": ["coverage/**"] },
+    "synth": { "outputs": ["cdk.out/**"] }
   }
 }

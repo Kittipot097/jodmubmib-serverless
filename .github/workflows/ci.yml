@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   check:
-    name: lint · typecheck · test · build
+    name: lint · typecheck · test · build · synth
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -26,4 +26,4 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm turbo run lint typecheck test:coverage build
+      - run: pnpm turbo run lint typecheck test:coverage build synth
