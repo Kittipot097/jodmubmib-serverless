@@ -2,11 +2,8 @@ import { GetObjectCommand, type S3Client } from "@aws-sdk/client-s3";
 import { GetCommand, PutCommand, type DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { err, ok } from "@jodmubmib/domain";
 import { documentSk, fromDocumentItem, toDocumentItem, userPk, type DocumentItem } from "@jodmubmib/domain/table";
+import { isConditionFailure } from "../dynamo";
 import type { DocumentRepo, ImageSource } from "./process";
-
-function isConditionFailure(error: unknown): boolean {
-  return error instanceof Error && error.name === "ConditionalCheckFailedException";
-}
 
 /**
  * DynamoDB side of the extract Lambda: access patterns 4 and 5 in docs/data-model.md.
