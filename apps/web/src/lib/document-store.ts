@@ -1,5 +1,14 @@
 import "server-only";
-import { err, ok, sampleDocuments, type ReceiptDocument, type Result } from "@jodmubmib/domain";
+import {
+  err,
+  nextReminder,
+  ok,
+  reminderFromConfirmed,
+  sampleDocuments,
+  type MaintenanceReminder,
+  type ReceiptDocument,
+  type Result,
+} from "@jodmubmib/domain";
 
 export type ConfirmedDocument = Extract<ReceiptDocument, { status: "confirmed" }>;
 
@@ -20,6 +29,11 @@ export interface DocumentStore {
    * stored document, which may differ from the argument (AppSync sets `confirmedAt` server-side).
    */
   saveConfirmation(doc: ConfirmedDocument): Promise<Result<ConfirmedDocument, SaveConflict>>;
+  /**
+   * The next service due, or null before the first confirmation. With AppSync this is the stored
+   * reminder, created asynchronously after a confirmation (ADR 0005), so it can lag by seconds.
+   */
+  nextReminder(userId: string): Promise<MaintenanceReminder | null>;
 }
 
 export function createInMemoryStore(seed: ReceiptDocument[] = sampleDocuments): DocumentStore {
@@ -40,6 +54,14 @@ export function createInMemoryStore(seed: ReceiptDocument[] = sampleDocuments): 
       if (current?.userId !== doc.userId || current.status !== "needs_review") return err({ kind: "conflict" });
       docs.set(doc.id, structuredClone(doc));
       return ok(structuredClone(doc));
+    },
+    async nextReminder(userId) {
+      // No event pipeline in memory: derive it from the confirmed receipts with the same rule.
+      const reminders = [...docs.values()]
+        .filter((d): d is ConfirmedDocument => d.userId === userId && d.status === "confirmed")
+        .map(reminderFromConfirmed)
+        .filter((r) => r !== null);
+      return nextReminder(reminders);
     },
   };
 }

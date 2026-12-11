@@ -15,7 +15,7 @@ decisions written down as ADRs.
 | 1 | Monorepo, typed domain model, unit tests, CI gates, web UI on an in-memory store | ✅ done |
 | 2 | Single-table DynamoDB design + AppSync GraphQL API with JS resolvers, provisioned with CDK; web app reads and confirms through AppSync | ✅ done |
 | 3a | S3 upload → EventBridge → Lambda → Bedrock extraction (forced tool use, zod-validated), idempotent under duplicate events, with an eval | ✅ done |
-| 3b | DynamoDB Streams → EventBridge → idempotent reminder creation | planned |
+| 3b | DynamoDB Streams → relay → EventBridge `ReceiptConfirmed` → idempotent reminder creation; web reads the stored reminder | ✅ done |
 | 3c | Upload from the web app, Bedrock Guardrail | planned |
 | 4 | Accessibility pass (axe in Playwright E2E), architecture diagram, remaining ADRs | planned |
 
@@ -27,7 +27,7 @@ Next.js (App Router)
   └─ Client Component (review form) ─► Server Action ─► AppSync mutation
                                                           │
 S3 upload ─► EventBridge ─► Lambda: extract ─► Bedrock ──┘ writes "needs_review"
-DynamoDB Stream (status → confirmed) ─► EventBridge ─► Lambda: create reminder (idempotent)
+DynamoDB Stream (confirmed only) ─► relay ─► EventBridge: ReceiptConfirmed ─► Lambda: reminder (idempotent)
 ```
 
 The web app depends on a `DocumentStore` port
@@ -41,8 +41,8 @@ rule: a confirmation is saved only if the receipt is still waiting for review.
 ```
 apps/web          Next.js 16 App Router + Tailwind v4
 packages/domain   Pure TypeScript: zod schemas, document lifecycle, reminder rule, eval scoring
-packages/functions  Lambda handlers (receipt extraction) and the extraction eval
-packages/infra    AWS CDK app: DynamoDB table, AppSync API, APPSYNC_JS resolvers, extraction pipeline
+packages/functions  Lambda handlers (extraction, stream relay, reminders) and the extraction eval
+packages/infra    AWS CDK app: DynamoDB table, AppSync API, APPSYNC_JS resolvers, extraction and reminder pipelines
 docs/data-model.md  Access patterns and key design for the DynamoDB table
 docs/adr          Architecture Decision Records
 ```
@@ -62,7 +62,11 @@ docs/adr          Architecture Decision Records
   schema. Every field is nullable so the model can say "not found" instead of guessing.
 - **At-least-once events, exactly-once effects.** The extract Lambda may see the same upload
   several times; every write is conditional on the state it was computed from, so duplicates are
-  skipped ([ADR 0004](docs/adr/0004-event-driven-extraction-with-bedrock.md)).
+  skipped ([ADR 0004](docs/adr/0004-event-driven-extraction-with-bedrock.md)). A reminder's key is
+  derived from its receipt, so redelivered or replayed `ReceiptConfirmed` events create nothing
+  new ([ADR 0005](docs/adr/0005-reminders-from-domain-events.md)).
+- **Domain events, not table changes.** A relay turns the DynamoDB stream into a versioned
+  `ReceiptConfirmed` event on EventBridge; consumers never see the storage format.
 - **Measured, not assumed.** An eval scores extraction field by field (precision / recall / F1)
   against synthetic receipts with known answers. It caught a date-conversion bug in the first
   prompt ([results](packages/functions/eval/RESULTS.md)).
@@ -99,6 +103,7 @@ pnpm --filter @jodmubmib/infra test:evaluate  # run resolvers in AppSync's runti
 pnpm --filter @jodmubmib/infra deploy         # deploy to ap-southeast-1 (after `cdk bootstrap`)
 pnpm --filter @jodmubmib/infra smoke          # seed demo data and exercise every access pattern via AppSync
 pnpm --filter @jodmubmib/infra extract-smoke  # upload test images and check extraction, duplicates, failures
+pnpm --filter @jodmubmib/infra reminder-smoke # confirm a receipt, watch the reminder arrive, replay the event
 pnpm --filter @jodmubmib/functions eval       # score extraction on the synthetic receipts (calls Bedrock)
 pnpm --filter @jodmubmib/infra destroy        # remove everything again
 ```

@@ -1,5 +1,13 @@
 import "server-only";
-import { err, ok, ReceiptDataSchema, type ReceiptData, type ReceiptDocument } from "@jodmubmib/domain";
+import {
+  err,
+  ok,
+  ReceiptDataSchema,
+  reminderIdFor,
+  type MaintenanceReminder,
+  type ReceiptData,
+  type ReceiptDocument,
+} from "@jodmubmib/domain";
 import { z } from "zod";
 import type { ConfirmedDocument, DocumentStore } from "./document-store";
 
@@ -44,6 +52,11 @@ export const CONFIRM_DOCUMENT = /* GraphQL */ `
     confirmDocument(userId: $userId, id: $id, data: $data) { ...DocumentFields }
   }
   ${DOCUMENT}`;
+
+export const NEXT_REMINDER = /* GraphQL */ `
+  query NextReminder($userId: ID!) {
+    nextReminder(userId: $userId) { sourceDocumentId dueMileage lastServiceDate }
+  }`;
 
 // The API response is input from outside this process, so it is parsed, not cast. The GraphQL
 // shape is converted to the domain shape and then validated by the domain's own schema.
@@ -129,6 +142,12 @@ function dataOrThrow(res: GraphqlResponse, operation: string): Record<string, un
   return res.data as Record<string, unknown>;
 }
 
+const GqlReminder = z.object({
+  sourceDocumentId: z.string(),
+  dueMileage: z.number().int().nonnegative(),
+  lastServiceDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+});
+
 const Page = z.object({ items: z.array(z.unknown()), nextToken: z.string().nullable() });
 
 /** Upper bound on pages fetched for one list, so a bug cannot loop forever. */
@@ -161,6 +180,13 @@ export function createAppSyncStore(send: GraphqlTransport): DocumentStore {
       const saved = toDomain(dataOrThrow(res, "ConfirmDocument").confirmDocument, doc.userId);
       if (saved.status !== "confirmed") throw new Error(`ConfirmDocument returned a ${saved.status} document`);
       return ok(saved satisfies ConfirmedDocument);
+    },
+
+    async nextReminder(userId): Promise<MaintenanceReminder | null> {
+      const data = dataOrThrow(await send(NEXT_REMINDER, { userId }), "NextReminder");
+      if (data.nextReminder === null) return null;
+      const r = GqlReminder.parse(data.nextReminder);
+      return { id: reminderIdFor(r.sourceDocumentId), userId, ...r };
     },
   };
 }

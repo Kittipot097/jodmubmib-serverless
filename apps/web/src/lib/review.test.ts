@@ -90,6 +90,7 @@ describe("confirmReview", () => {
       list: async () => [needsReview],
       get: async () => needsReview,
       saveConfirmation: async () => ({ ok: false, error: { kind: "conflict" } }),
+      nextReminder: async () => null,
     };
     expect(await confirmReview(racing, "u1", "d1", input, NOW)).toEqual({ ok: false, error: { kind: "conflict" } });
   });
@@ -102,5 +103,17 @@ describe("in-memory saveConfirmation", () => {
     if (!r.ok) throw new Error("first confirm should succeed");
     expect(await store.saveConfirmation(r.value)).toEqual({ ok: false, error: { kind: "conflict" } });
     expect(await store.saveConfirmation({ ...r.value, userId: "u2" })).toEqual({ ok: false, error: { kind: "conflict" } });
+  });
+});
+
+describe("in-memory nextReminder", () => {
+  it("follows the confirmed receipt with the highest mileage, per user", async () => {
+    const store = createInMemoryStore([needsReview, { ...needsReview, id: "d2", userId: "u2" }]);
+    expect(await store.nextReminder("u1")).toBeNull();
+
+    const r = await confirmReview(store, "u1", "d1", input, NOW);
+    if (!r.ok) throw new Error("confirm should succeed");
+    expect(await store.nextReminder("u1")).toMatchObject({ sourceDocumentId: "d1", dueMileage: 50_100 });
+    expect(await store.nextReminder("u2")).toBeNull();
   });
 });

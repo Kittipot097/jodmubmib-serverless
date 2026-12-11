@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { connection } from "next/server";
-import { reminderFromConfirmed, type ReceiptDocument } from "@jodmubmib/domain";
+import type { ReceiptDocument } from "@jodmubmib/domain";
 import { StatusBadge } from "@/components/StatusBadge";
 import { DEMO_USER_ID, documentStore } from "@/lib/document-store";
 
@@ -8,13 +8,8 @@ import { DEMO_USER_ID, documentStore } from "@/lib/document-store";
 export default async function HomePage() {
   // Render per request: the data lives in DynamoDB, not in the build output.
   await connection();
-  const docs = await (await documentStore()).list(DEMO_USER_ID);
-  const reminders = docs
-    .filter((d): d is Extract<ReceiptDocument, { status: "confirmed" }> => d.status === "confirmed")
-    .map(reminderFromConfirmed)
-    .filter((r) => r !== null)
-    .sort((a, b) => b.dueMileage - a.dueMileage);
-  const next = reminders[0];
+  const store = await documentStore();
+  const [docs, next] = await Promise.all([store.list(DEMO_USER_ID), store.nextReminder(DEMO_USER_ID)]);
 
   return (
     <div className="space-y-8">

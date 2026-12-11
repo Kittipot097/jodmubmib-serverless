@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { CONFIRM_DOCUMENT, GET_DOCUMENT, LIST_DOCUMENTS, createAppSyncStore, type GraphqlTransport } from "./appsync-store";
+import { CONFIRM_DOCUMENT, GET_DOCUMENT, LIST_DOCUMENTS, NEXT_REMINDER, createAppSyncStore, type GraphqlTransport } from "./appsync-store";
 import type { ConfirmedDocument } from "./document-store";
 
 const gqlData = {
@@ -104,5 +104,23 @@ describe("AppSync store", () => {
       });
       expect(await createAppSyncStore(send).saveConfirmation(confirmed)).toEqual({ ok: false, error: { kind: "conflict" } });
     });
+  });
+
+  it("reads the stored next reminder", async () => {
+    const send = fakeTransport({ data: { nextReminder: { sourceDocumentId: "doc_02", dueMileage: 62_310, lastServiceDate: "2026-11-28" } } });
+    expect(await createAppSyncStore(send).nextReminder("user_demo")).toEqual({
+      id: "reminder:doc_02",
+      userId: "user_demo",
+      sourceDocumentId: "doc_02",
+      dueMileage: 62_310,
+      lastServiceDate: "2026-11-28",
+    });
+    expect(send).toHaveBeenCalledWith(NEXT_REMINDER, { userId: "user_demo" });
+  });
+
+  it("returns null before the first reminder, and rejects a malformed one", async () => {
+    expect(await createAppSyncStore(fakeTransport({ data: { nextReminder: null } })).nextReminder("u")).toBeNull();
+    const bad = fakeTransport({ data: { nextReminder: { sourceDocumentId: "d", dueMileage: -5, lastServiceDate: "x" } } });
+    await expect(createAppSyncStore(bad).nextReminder("u")).rejects.toThrow();
   });
 });

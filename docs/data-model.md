@@ -15,8 +15,8 @@ Decision record: [ADR 0002](adr/0002-single-table-dynamodb.md).
 | 3 | Confirm a reviewed receipt, only if it is still `needs_review` | Web (review form) | 2 | `UpdateItem` with `ConditionExpression status = needs_review` |
 | 4 | Create a receipt after upload | Extract Lambda | 3 | `PutItem` with `attribute_not_exists(PK)` |
 | 5 | Record extraction progress and results | Extract Lambda | 3 | `GetItem` (consistent read), then `PutItem` of the whole item with `status = :expected` (and `attempt = :n` while extracting) |
-| 6 | Create the next-service reminder for a confirmed receipt, at most once | Reminder Lambda | 3 | `PutItem SK = REMINDER#<docId>` with `attribute_not_exists(PK)` |
-| 7 | Get a user's latest reminder | Web (home page) | 3 | `Query PK = USER#<userId>, SK begins_with REMINDER#`, descending, limit 1 |
+| 6 | Create the next-service reminder for a confirmed receipt, at most once | Reminder Lambda | 3 | `PutItem SK = REMINDER#<dueMileage>#<docId>` with `attribute_not_exists(PK)` |
+| 7 | Get a user's next reminder (highest due mileage) | Web (home page) | 3 | `Query PK = USER#<userId>, SK begins_with REMINDER#`, descending, limit 1 |
 
 There is no "scan all users" pattern. Every request is scoped to one user, so every key
 starts with the user.
@@ -28,10 +28,11 @@ One table, on-demand capacity, generic key names so that several entity types sh
 | Entity | PK | SK | Notes |
 |---|---|---|---|
 | Receipt document | `USER#<userId>` | `DOC#<docId>` | Document ids are time-ordered (ULIDs, `documentId` in `packages/domain/src/ids.ts`; fixtures use `doc_01`…), so sorting by SK sorts by upload time |
-| Maintenance reminder | `USER#<userId>` | `REMINDER#<docId>` | The SK is derived from the source document, so creating the same reminder twice hits the same key (pattern 6) |
+| Maintenance reminder | `USER#<userId>` | `REMINDER#<dueMileage, 9 digits>#<docId>` | Sorts by due mileage, so the next reminder is the last key (pattern 7). Derived from the confirmed receipt, which never changes, so creating the same reminder twice hits the same key (pattern 6). The first draft used `REMINDER#<docId>`, which sorts by upload order and would rank an old receipt uploaded late as "next" ([ADR 0005](adr/0005-reminders-from-domain-events.md)) |
 
 Every item also has an `entity` attribute (`Document` or `Reminder`) so that a stream consumer can
-tell items apart without parsing keys.
+tell items apart without parsing keys. The stream's event source mapping filters on it, so only
+confirmed documents invoke the relay Lambda.
 
 ### Why the user id is in the partition key
 
@@ -65,6 +66,6 @@ because they are always read with it and a receipt stays far below the 400 KB it
 | A receipt can only be confirmed from `needs_review` | Domain (`confirmDocument`) for a clear error, **and** the DynamoDB condition in the resolver so that two concurrent confirms cannot both win |
 | Service date and mileage are required to confirm | Domain, and the GraphQL input type (`serviceDate: AWSDate!`, `mileage: Int!`) |
 | A user only sees their own receipts | Partition key built from the caller's user id |
-| A reminder is created at most once per receipt | Deterministic SK + conditional put (step 3) |
+| A reminder is created at most once per receipt, however often its event is delivered or replayed | Deterministic SK + conditional put in the reminder Lambda ([ADR 0005](adr/0005-reminders-from-domain-events.md)) |
 | A duplicate upload event never overwrites a newer state | Conditional puts in the extract Lambda ([ADR 0004](adr/0004-event-driven-extraction-with-bedrock.md)) |
 | Extraction stops after 3 attempts | Domain (`failExtraction`), with the attempt number in the write condition |
