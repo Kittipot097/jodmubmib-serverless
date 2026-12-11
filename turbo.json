@@ -7,6 +7,7 @@
     "typecheck": { "dependsOn": ["^typecheck"] },
     "test": {},
     "test:coverage": { "outputs": ["coverage/**"] },
-    "synth": { "outputs": ["cdk.out/**"] }
+    "synth": { "outputs": ["cdk.out/**"] },
+    "e2e": { "dependsOn": ["build"], "cache": false, "passThroughEnv": ["CI"] }
   }
 }

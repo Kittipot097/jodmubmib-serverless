@@ -17,7 +17,9 @@ decisions written down as ADRs.
 | 3a | S3 upload → EventBridge → Lambda → Bedrock extraction (forced tool use, zod-validated), idempotent under duplicate events, with an eval | ✅ done |
 | 3b | DynamoDB Streams → relay → EventBridge `ReceiptConfirmed` → idempotent reminder creation; web reads the stored reminder | ✅ done |
 | 3c | Upload from the web app (presigned POST), Bedrock Guardrail around extraction | ✅ done |
-| 4 | Accessibility pass (axe in Playwright E2E), architecture diagram, remaining ADRs | planned |
+| 4a | Accessibility checks in CI: keyboard paths and axe (WCAG 2.2 AA) in Playwright, light and dark | ✅ done |
+| 4b | Architecture diagram, README for a first-time reader | planned |
+| 4c | ADR: where AI coding tools helped and where they misled | planned |
 
 ## Architecture (target)
 
@@ -80,8 +82,15 @@ docs/adr          Architecture Decision Records
 - **Measured, not assumed.** An eval scores extraction field by field (precision / recall / F1)
   against synthetic receipts with known answers. It caught a date-conversion bug in the first
   prompt ([results](packages/functions/eval/RESULTS.md)).
-- **The server/client boundary is deliberate.** Pages are Server Components; only the review form
-  ships JavaScript. Validation is authoritative on the server (Server Action), not in the browser.
+- **The server/client boundary is deliberate.** Pages are Server Components; only the two forms
+  and the list refresher ship JavaScript. Validation is authoritative on the server (Server
+  Action), not in the browser.
+- **Accessibility is tested, not promised.** Playwright drives the main flow with the keyboard
+  only (skip link, review, a rejected field, confirm) and runs axe against WCAG 2.2 A/AA on every
+  state, in light and dark mode. Errors are announced (`role="alert"`) and linked to their field
+  (`aria-describedby`); status is text, not colour alone. axe covers what a machine can check, so
+  the keyboard paths and announcements are asserted separately
+  ([`apps/web/e2e`](apps/web/e2e/a11y.spec.ts)).
 - **The domain package has no I/O.** An ESLint rule blocks framework and AWS SDK imports there.
 - **Keys come from access patterns.** The table design starts from the list of queries in
   [docs/data-model.md](docs/data-model.md); lifecycle rules are enforced again at write time with
@@ -100,6 +109,8 @@ corepack enable pnpm
 pnpm install
 pnpm dev            # http://localhost:3000, in-memory sample data
 pnpm check          # lint + typecheck + tests with coverage thresholds + cdk synth (as in CI)
+pnpm e2e            # production build + Playwright: keyboard paths and axe (as in CI)
+                    # first time: pnpm --filter @jodmubmib/web exec playwright install chromium
 ```
 
 To run the web app against the deployed API, put the stack's `GraphqlUrl` output in
