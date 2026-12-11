@@ -14,7 +14,9 @@ decisions written down as ADRs.
 |---|---|---|
 | 1 | Monorepo, typed domain model, unit tests, CI gates, web UI on an in-memory store | ✅ done |
 | 2 | Single-table DynamoDB design + AppSync GraphQL API with JS resolvers, provisioned with CDK; web app reads and confirms through AppSync | ✅ done |
-| 3 | S3 upload → Bedrock extraction (structured output, guardrails) → DynamoDB Streams / EventBridge → idempotent reminder creation | planned |
+| 3a | S3 upload → EventBridge → Lambda → Bedrock extraction (forced tool use, zod-validated), idempotent under duplicate events, with an eval | ✅ done |
+| 3b | DynamoDB Streams → EventBridge → idempotent reminder creation | planned |
+| 3c | Upload from the web app, Bedrock Guardrail | planned |
 | 4 | Accessibility pass (axe in Playwright E2E), architecture diagram, remaining ADRs | planned |
 
 ## Architecture (target)
@@ -24,7 +26,7 @@ Next.js (App Router)
   ├─ Server Components ── read via AppSync (GraphQL) ──► DynamoDB (single table)
   └─ Client Component (review form) ─► Server Action ─► AppSync mutation
                                                           │
-S3 upload ─► Lambda: extract ─► Bedrock (tool-use JSON) ──┘ writes "needs_review"
+S3 upload ─► EventBridge ─► Lambda: extract ─► Bedrock ──┘ writes "needs_review"
 DynamoDB Stream (status → confirmed) ─► EventBridge ─► Lambda: create reminder (idempotent)
 ```
 
@@ -39,7 +41,8 @@ rule: a confirmation is saved only if the receipt is still waiting for review.
 ```
 apps/web          Next.js 16 App Router + Tailwind v4
 packages/domain   Pure TypeScript: zod schemas, document lifecycle, reminder rule, eval scoring
-packages/infra    AWS CDK app: DynamoDB table, AppSync API, APPSYNC_JS resolvers
+packages/functions  Lambda handlers (receipt extraction) and the extraction eval
+packages/infra    AWS CDK app: DynamoDB table, AppSync API, APPSYNC_JS resolvers, extraction pipeline
 docs/data-model.md  Access patterns and key design for the DynamoDB table
 docs/adr          Architecture Decision Records
 ```
@@ -54,8 +57,15 @@ docs/adr          Architecture Decision Records
   confirmed document without data cannot be built (`packages/domain/src/document.ts`).
 - **API responses are parsed, not cast.** The AppSync adapter converts each GraphQL document to
   the domain shape with zod and validates it with the domain's own schema before the UI sees it.
-- **Model output is untrusted input.** Extraction results are parsed with zod (`parseReceipt`);
-  every field is nullable so the model can say "not found" instead of guessing.
+- **Model output is untrusted input.** The model answers through a forced tool call whose input
+  schema is generated from the domain's zod schema, and its arguments are parsed with that same
+  schema. Every field is nullable so the model can say "not found" instead of guessing.
+- **At-least-once events, exactly-once effects.** The extract Lambda may see the same upload
+  several times; every write is conditional on the state it was computed from, so duplicates are
+  skipped ([ADR 0004](docs/adr/0004-event-driven-extraction-with-bedrock.md)).
+- **Measured, not assumed.** An eval scores extraction field by field (precision / recall / F1)
+  against synthetic receipts with known answers. It caught a date-conversion bug in the first
+  prompt ([results](packages/functions/eval/RESULTS.md)).
 - **The server/client boundary is deliberate.** Pages are Server Components; only the review form
   ships JavaScript. Validation is authoritative on the server (Server Action), not in the browser.
 - **The domain package has no I/O.** An ESLint rule blocks framework and AWS SDK imports there.
@@ -88,6 +98,8 @@ pnpm --filter @jodmubmib/infra synth          # synthesise the CloudFormation te
 pnpm --filter @jodmubmib/infra test:evaluate  # run resolvers in AppSync's runtime (needs AWS credentials)
 pnpm --filter @jodmubmib/infra deploy         # deploy to ap-southeast-1 (after `cdk bootstrap`)
 pnpm --filter @jodmubmib/infra smoke          # seed demo data and exercise every access pattern via AppSync
+pnpm --filter @jodmubmib/infra extract-smoke  # upload test images and check extraction, duplicates, failures
+pnpm --filter @jodmubmib/functions eval       # score extraction on the synthetic receipts (calls Bedrock)
 pnpm --filter @jodmubmib/infra destroy        # remove everything again
 ```
 
@@ -98,7 +110,7 @@ Everything is on-demand or free-tier sized; an idle deployment costs close to no
 CI (`.github/workflows/ci.yml`) runs on every pull request: ESLint (typescript-eslint strict, plus
 the AppSync plugin for resolver code), `tsc` with `strict`, `noUncheckedIndexedAccess` and
 `exactOptionalPropertyTypes` (off in `packages/infra` only, because `aws-cdk-lib`'s types do not
-support it), Vitest with coverage thresholds (90% lines on the domain and infra
+support it), Vitest with coverage thresholds (90% lines on the domain, functions and infra
 packages), a production build, and `cdk synth` with CDK assertion tests on the template.
 Commits follow [Conventional Commits](https://www.conventionalcommits.org/).
 

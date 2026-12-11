@@ -13,8 +13,8 @@ Decision record: [ADR 0002](adr/0002-single-table-dynamodb.md).
 | 1 | List a user's receipts, newest first | Web (home page) | 2 | `Query PK = USER#<userId>, SK begins_with DOC#`, descending |
 | 2 | Get one receipt of a user | Web (review page) | 2 | `GetItem PK = USER#<userId>, SK = DOC#<docId>` |
 | 3 | Confirm a reviewed receipt, only if it is still `needs_review` | Web (review form) | 2 | `UpdateItem` with `ConditionExpression status = needs_review` |
-| 4 | Create a receipt after upload | Upload handler | 3 | `PutItem` with `attribute_not_exists(PK)` |
-| 5 | Record extraction progress and results | Extract Lambda | 3 | `UpdateItem` with a condition on the current status |
+| 4 | Create a receipt after upload | Extract Lambda | 3 | `PutItem` with `attribute_not_exists(PK)` |
+| 5 | Record extraction progress and results | Extract Lambda | 3 | `GetItem` (consistent read), then `PutItem` of the whole item with `status = :expected` (and `attempt = :n` while extracting) |
 | 6 | Create the next-service reminder for a confirmed receipt, at most once | Reminder Lambda | 3 | `PutItem SK = REMINDER#<docId>` with `attribute_not_exists(PK)` |
 | 7 | Get a user's latest reminder | Web (home page) | 3 | `Query PK = USER#<userId>, SK begins_with REMINDER#`, descending, limit 1 |
 
@@ -27,7 +27,7 @@ One table, on-demand capacity, generic key names so that several entity types sh
 
 | Entity | PK | SK | Notes |
 |---|---|---|---|
-| Receipt document | `USER#<userId>` | `DOC#<docId>` | Document ids are time-ordered (ULID from step 3; fixtures use `doc_01`…), so sorting by SK sorts by upload time |
+| Receipt document | `USER#<userId>` | `DOC#<docId>` | Document ids are time-ordered (ULIDs, `documentId` in `packages/domain/src/ids.ts`; fixtures use `doc_01`…), so sorting by SK sorts by upload time |
 | Maintenance reminder | `USER#<userId>` | `REMINDER#<docId>` | The SK is derived from the source document, so creating the same reminder twice hits the same key (pattern 6) |
 
 Every item also has an `entity` attribute (`Document` or `Reminder`) so that a stream consumer can
@@ -66,3 +66,5 @@ because they are always read with it and a receipt stays far below the 400 KB it
 | Service date and mileage are required to confirm | Domain, and the GraphQL input type (`serviceDate: AWSDate!`, `mileage: Int!`) |
 | A user only sees their own receipts | Partition key built from the caller's user id |
 | A reminder is created at most once per receipt | Deterministic SK + conditional put (step 3) |
+| A duplicate upload event never overwrites a newer state | Conditional puts in the extract Lambda ([ADR 0004](adr/0004-event-driven-extraction-with-bedrock.md)) |
+| Extraction stops after 3 attempts | Domain (`failExtraction`), with the attempt number in the write condition |
