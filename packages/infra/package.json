@@ -15,7 +15,8 @@
     "test:evaluate": "APPSYNC_EVALUATE=1 vitest run test/evaluate",
     "seed": "tsx scripts/seed.ts",
     "smoke": "tsx scripts/smoke.ts",
-    "extract-smoke": "tsx scripts/extract-smoke.ts"
+    "extract-smoke": "tsx scripts/extract-smoke.ts",
+    "reminder-smoke": "tsx scripts/reminder-smoke.ts"
   },
   "dependencies": {
     "@jodmubmib/domain": "workspace:*",
@@ -31,10 +32,11 @@
     "@aws-sdk/client-appsync": "^3.1185.0",
     "@aws-sdk/client-cloudformation": "^3.1185.0",
     "@aws-sdk/client-cloudwatch-logs": "^3.1188.0",
-    "@aws-sdk/client-dynamodb": "^3.1185.0",
+    "@aws-sdk/client-dynamodb": "^3.1188.0",
+    "@aws-sdk/client-eventbridge": "^3.1188.0",
     "@aws-sdk/client-s3": "^3.1188.0",
     "@aws-sdk/credential-providers": "^3.1185.0",
-    "@aws-sdk/lib-dynamodb": "^3.1185.0",
+    "@aws-sdk/lib-dynamodb": "^3.1188.0",
     "@smithy/signature-v4": "^5.7.6",
     "@types/node": "^24.19.4",
     "@vitest/coverage-v8": "^5.1.2",

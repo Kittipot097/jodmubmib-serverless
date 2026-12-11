@@ -1,10 +1,10 @@
 // Pure mapping between DynamoDB items and the GraphQL schema. It runs inside the APPSYNC_JS
 // runtime (no regex, no try/catch, no classes), so it is written in a deliberately plain subset
 // of JavaScript, and it is unit tested in Node.
-import type { ReceiptData, ReceiptDocument, ReceiptItem } from "@jodmubmib/domain";
+import type { MaintenanceReminder, ReceiptData, ReceiptDocument, ReceiptItem } from "@jodmubmib/domain";
 
 // Table items (keys + `DocumentItem`) are defined in @jodmubmib/domain/table.
-export type { DocumentItem } from "@jodmubmib/domain/table";
+export type { DocumentItem, ReminderItem } from "@jodmubmib/domain/table";
 
 export type GqlItemCategory = "PART" | "LABOR";
 
@@ -128,4 +128,10 @@ export function confirmInputProblem(input: ConfirmReceiptInput): string | null {
 export function pageSize(limit: number | null | undefined): number {
   if (limit === undefined || limit === null || limit < 1) return 20;
   return Math.min(limit, 50);
+}
+
+export type GqlReminder = { sourceDocumentId: string; dueMileage: number; lastServiceDate: string };
+
+export function toGqlReminder(reminder: MaintenanceReminder): GqlReminder {
+  return { sourceDocumentId: reminder.sourceDocumentId, dueMileage: reminder.dueMileage, lastServiceDate: reminder.lastServiceDate };
 }

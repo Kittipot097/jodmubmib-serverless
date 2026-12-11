@@ -8,6 +8,7 @@ import * as logs from "aws-cdk-lib/aws-logs";
 import type { Construct } from "constructs";
 import { bundleResolver } from "./bundle";
 import { ExtractionPipeline } from "./extraction";
+import { ReminderPipeline } from "./reminders";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -19,6 +20,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const RESOLVERS = [
   { typeName: "Query", fieldName: "documents", actions: ["dynamodb:Query"] },
   { typeName: "Query", fieldName: "document", actions: ["dynamodb:GetItem"] },
+  { typeName: "Query", fieldName: "nextReminder", actions: ["dynamodb:Query"] },
   { typeName: "Mutation", fieldName: "confirmDocument", actions: ["dynamodb:UpdateItem"] },
 ] as const;
 
@@ -26,6 +28,7 @@ export class JodMubMibStack extends Stack {
   readonly table: dynamodb.TableV2;
   readonly api: appsync.GraphqlApi;
   readonly extraction: ExtractionPipeline;
+  readonly reminders: ReminderPipeline;
 
   constructor(scope: Construct, id: string, props?: StackProps) {
     super(scope, id, props);
@@ -36,6 +39,8 @@ export class JodMubMibStack extends Stack {
       sortKey: { name: "SK", type: dynamodb.AttributeType.STRING },
       billing: dynamodb.Billing.onDemand(),
       pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true },
+      // Feeds the reminder pipeline. NEW_IMAGE is enough: consumers react to the state reached.
+      dynamoStream: dynamodb.StreamViewType.NEW_IMAGE,
       // Portfolio stack: `cdk destroy` must leave nothing billable behind.
       // A production table would use RETAIN and deletion protection.
       removalPolicy: RemovalPolicy.DESTROY,
@@ -87,6 +92,7 @@ export class JodMubMibStack extends Stack {
     }
 
     this.extraction = new ExtractionPipeline(this, "Extraction", { table: this.table });
+    this.reminders = new ReminderPipeline(this, "Reminders", { table: this.table });
 
     new CfnOutput(this, "GraphqlUrl", { value: this.api.graphqlUrl });
     new CfnOutput(this, "ApiId", { value: this.api.apiId });
@@ -94,5 +100,8 @@ export class JodMubMibStack extends Stack {
     new CfnOutput(this, "UploadsBucketName", { value: this.extraction.bucket.bucketName });
     new CfnOutput(this, "ExtractLogGroupName", { value: this.extraction.logGroup.logGroupName });
     new CfnOutput(this, "ExtractDeadLetterQueueUrl", { value: this.extraction.deadLetterQueue.queueUrl });
+    new CfnOutput(this, "EventBusName", { value: this.reminders.bus.eventBusName });
+    new CfnOutput(this, "ReminderLogGroupName", { value: this.reminders.reminderLogGroup.logGroupName });
+    new CfnOutput(this, "ReminderDeadLetterQueueUrl", { value: this.reminders.deadLetterQueue.queueUrl });
   }
 }

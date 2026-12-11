@@ -1,20 +1,15 @@
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { EXTRACTION_FOUNDATION_MODEL, EXTRACTION_MODEL_ID } from "@jodmubmib/functions/model";
 import { Duration, RemovalPolicy, Stack } from "aws-cdk-lib";
 import type * as dynamodb from "aws-cdk-lib/aws-dynamodb";
 import * as events from "aws-cdk-lib/aws-events";
 import * as targets from "aws-cdk-lib/aws-events-targets";
 import * as iam from "aws-cdk-lib/aws-iam";
-import * as lambda from "aws-cdk-lib/aws-lambda";
-import { NodejsFunction, OutputFormat } from "aws-cdk-lib/aws-lambda-nodejs";
-import * as logs from "aws-cdk-lib/aws-logs";
+import type { NodejsFunction } from "aws-cdk-lib/aws-lambda-nodejs";
+import type * as logs from "aws-cdk-lib/aws-logs";
 import * as s3 from "aws-cdk-lib/aws-s3";
 import * as sqs from "aws-cdk-lib/aws-sqs";
 import { Construct } from "constructs";
-
-const here = path.dirname(fileURLToPath(import.meta.url));
-const functionsDir = path.join(here, "..", "..", "functions");
+import { nodeFunction } from "./node-function";
 
 /** Must match UPLOAD_PREFIX in packages/functions/src/extract/upload.ts. */
 const UPLOAD_PREFIX = "uploads/";
@@ -54,17 +49,9 @@ export class ExtractionPipeline extends Construct {
       enforceSSL: true,
     });
 
-    this.logGroup = new logs.LogGroup(this, "Logs", {
-      retention: logs.RetentionDays.ONE_WEEK,
-      removalPolicy: RemovalPolicy.DESTROY,
-    });
-
-    this.function = new NodejsFunction(this, "Function", {
+    const extract = nodeFunction(this, "Function", {
+      handler: "extract/handler.ts",
       description: "Reads an uploaded receipt image with Bedrock and stores the result for review",
-      entry: path.join(functionsDir, "src", "extract", "handler.ts"),
-      depsLockFilePath: path.join(functionsDir, "..", "..", "pnpm-lock.yaml"),
-      runtime: lambda.Runtime.NODEJS_24_X,
-      architecture: lambda.Architecture.ARM_64,
       memorySize: 512,
       // Above the Bedrock client timeout (45 s), so a slow call is recorded as a failed attempt.
       timeout: Duration.seconds(60),
@@ -73,22 +60,10 @@ export class ExtractionPipeline extends Construct {
         BUCKET_NAME: this.bucket.bucketName,
         MODEL_ID: EXTRACTION_MODEL_ID,
       },
-      retryAttempts: 2,
-      deadLetterQueue: this.deadLetterQueue,
-      loggingFormat: lambda.LoggingFormat.JSON,
-      logGroup: this.logGroup,
-      bundling: {
-        format: OutputFormat.ESM,
-        target: "node24",
-        minify: true,
-        sourceMap: true,
-        // Bundle the AWS SDK instead of using the runtime's copy, so the deployed version is the
-        // tested one.
-        externalModules: [],
-        // Some SDK dependencies still call require(); give ESM output a require function.
-        banner: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);",
-      },
+      async: { retryAttempts: 2, deadLetterQueue: this.deadLetterQueue },
     });
+    this.function = extract.fn;
+    this.logGroup = extract.logGroup;
 
     // Least privilege, written out instead of `grantReadWriteData` (which adds Scan, Delete, Batch*).
     this.function.addToRolePolicy(

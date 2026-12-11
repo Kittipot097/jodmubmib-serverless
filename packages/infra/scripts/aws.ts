@@ -3,11 +3,11 @@
 import { Sha256 } from "@aws-crypto/sha256-js";
 import { CloudFormationClient, DescribeStacksCommand } from "@aws-sdk/client-cloudformation";
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
-import { BatchWriteCommand, DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
+import { BatchWriteCommand, DynamoDBDocumentClient, QueryCommand } from "@aws-sdk/lib-dynamodb";
 import { fromNodeProviderChain } from "@aws-sdk/credential-providers";
-import { sampleDocuments } from "@jodmubmib/domain";
+import { reminderFromConfirmed, sampleDocuments } from "@jodmubmib/domain";
 import { SignatureV4 } from "@smithy/signature-v4";
-import { toDocumentItem } from "@jodmubmib/domain/table";
+import { REMINDER_PREFIX, toDocumentItem, toReminderItem, userPk } from "@jodmubmib/domain/table";
 
 export const REGION = "ap-southeast-1";
 const STACK_NAME = "JodMubMib";
@@ -19,26 +19,64 @@ export type StackOutputs = {
   UploadsBucketName: string;
   ExtractLogGroupName: string;
   ExtractDeadLetterQueueUrl: string;
+  EventBusName: string;
+  ReminderLogGroupName: string;
+  ReminderDeadLetterQueueUrl: string;
 };
+
+const OUTPUT_KEYS: (keyof StackOutputs)[] = [
+  "GraphqlUrl",
+  "TableName",
+  "ApiId",
+  "UploadsBucketName",
+  "ExtractLogGroupName",
+  "ExtractDeadLetterQueueUrl",
+  "EventBusName",
+  "ReminderLogGroupName",
+  "ReminderDeadLetterQueueUrl",
+];
 
 export async function stackOutputs(): Promise<StackOutputs> {
   const cfn = new CloudFormationClient({ region: REGION });
   const { Stacks } = await cfn.send(new DescribeStacksCommand({ StackName: STACK_NAME }));
   const outputs = Object.fromEntries((Stacks?.[0]?.Outputs ?? []).map((o) => [o.OutputKey, o.OutputValue]));
-  for (const key of ["GraphqlUrl", "TableName", "ApiId", "UploadsBucketName", "ExtractLogGroupName", "ExtractDeadLetterQueueUrl"]) {
+  for (const key of OUTPUT_KEYS) {
     if (!outputs[key]) throw new Error(`Stack output ${key} missing. Is ${STACK_NAME} deployed?`);
   }
   return outputs as StackOutputs;
 }
 
-/** Reset the demo user's data to the domain fixtures (overwrites, so it is safe to rerun). */
+/**
+ * Reset the demo user's data to the domain fixtures (overwrites, so it is safe to rerun): delete
+ * the user's reminders, write the fixture documents, and write the reminders of the confirmed
+ * fixtures directly.
+ *
+ * The reminders cannot be left to the pipeline: DynamoDB emits no stream record for a write that
+ * changes nothing, and rewriting an unchanged fixture is exactly that.
+ */
 export async function seedDemoData(tableName: string): Promise<number> {
   const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({ region: REGION }));
-  const items = sampleDocuments.map(toDocumentItem);
+  const userIds = [...new Set(sampleDocuments.map((d) => d.userId))];
+  for (const userId of userIds) {
+    const { Items = [] } = await ddb.send(
+      new QueryCommand({
+        TableName: tableName,
+        KeyConditionExpression: "PK = :pk AND begins_with(SK, :sk)",
+        ExpressionAttributeValues: { ":pk": userPk(userId), ":sk": REMINDER_PREFIX },
+        ProjectionExpression: "PK, SK",
+      }),
+    );
+    for (let i = 0; i < Items.length; i += 25) {
+      const keys = Items.slice(i, i + 25).map(({ PK, SK }) => ({ DeleteRequest: { Key: { PK, SK } } }));
+      await ddb.send(new BatchWriteCommand({ RequestItems: { [tableName]: keys } }));
+    }
+  }
+  const reminders = sampleDocuments.flatMap((d) => (d.status === "confirmed" ? [reminderFromConfirmed(d)] : [])).filter((r) => r !== null);
+  const items = [...sampleDocuments.map(toDocumentItem), ...reminders.map(toReminderItem)];
   await ddb.send(
     new BatchWriteCommand({ RequestItems: { [tableName]: items.map((Item) => ({ PutRequest: { Item } })) } }),
   );
-  return items.length;
+  return sampleDocuments.length;
 }
 
 export type GraphqlResponse<T> = {

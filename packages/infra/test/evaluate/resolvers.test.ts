@@ -8,10 +8,10 @@
  */
 import path from "node:path";
 import { AppSyncClient, EvaluateCodeCommand } from "@aws-sdk/client-appsync";
-import { sampleDocuments } from "@jodmubmib/domain";
+import { reminderFor, sampleDocuments } from "@jodmubmib/domain";
 import { describe, expect, it } from "vitest";
 import { bundleResolver } from "../../src/bundle";
-import { documentSk, userPk } from "@jodmubmib/domain/table";
+import { documentSk, toReminderItem, userPk } from "@jodmubmib/domain/table";
 
 const enabled = process.env.APPSYNC_EVALUATE === "1";
 const client = new AppSyncClient({ region: "ap-southeast-1" });
@@ -103,6 +103,29 @@ describe.runIf(enabled)("APPSYNC_JS runtime", () => {
       });
       expect(error).toBeUndefined();
       expect(result).toBeNull();
+    });
+  });
+
+  describe("Query.nextReminder", () => {
+    it("reads the last reminder key in the user's partition (highest due mileage)", async () => {
+      const { result } = await evaluate("Query.nextReminder", "request", { arguments: { userId: "user_demo" } });
+      expect(result).toMatchObject({
+        operation: "Query",
+        scanIndexForward: false,
+        limit: 1,
+        query: { expression: expect.stringContaining("begins_with") },
+      });
+      const values = JSON.stringify((result as { query: unknown }).query);
+      expect(values).toContain(`"${userPk("user_demo")}"`);
+      expect(values).toContain('"REMINDER#"');
+    });
+
+    it("returns the reminder, or null when there is none", async () => {
+      const item = toReminderItem(reminderFor({ userId: "user_demo", documentId: "doc_02", serviceDate: "2026-11-28", mileage: 52_310 }));
+      const found = await evaluate("Query.nextReminder", "response", { arguments: {}, result: { items: [item] } });
+      expect(found.result).toEqual({ sourceDocumentId: "doc_02", dueMileage: 62_310, lastServiceDate: "2026-11-28" });
+      const none = await evaluate("Query.nextReminder", "response", { arguments: {}, result: { items: [] } });
+      expect(none.result).toBeNull();
     });
   });
 

@@ -138,3 +138,60 @@ describe("extraction pipeline", () => {
     expect(JSON.stringify(s3?.Resource)).toContain("/uploads/*");
   });
 });
+
+describe("reminder pipeline", () => {
+  /** IAM actions granted to the function whose environment variables are exactly `envVars`. */
+  const actionsOf = (...envVars: string[]) => {
+    const fns = Object.values(template.findResources("AWS::Lambda::Function")).filter((r) => {
+      const vars = Object.keys((r.Properties as { Environment?: { Variables?: object } }).Environment?.Variables ?? {});
+      return vars.filter((v) => v !== "NODE_OPTIONS").sort().join() === [...envVars].sort().join();
+    });
+    expect(fns).toHaveLength(1);
+    const role = (fns[0]?.Properties as { Role: { "Fn::GetAtt": [string, string] } }).Role["Fn::GetAtt"][0];
+    return Object.values(template.findResources("AWS::IAM::Policy"))
+      .filter((p) => JSON.stringify(p.Properties.Roles).includes(role))
+      .flatMap((p) => p.Properties.PolicyDocument.Statement as { Action: string | string[] }[])
+      .flatMap((s) => [s.Action].flat())
+      .sort();
+  };
+
+  it("streams new images from the table", () => {
+    template.hasResourceProperties("AWS::DynamoDB::GlobalTable", { StreamSpecification: { StreamViewType: "NEW_IMAGE" } });
+  });
+
+  it("invokes the relay only for confirmed documents, with partial-batch retries and a dead-letter queue", () => {
+    template.hasResourceProperties("AWS::Lambda::EventSourceMapping", {
+      FilterCriteria: {
+        Filters: [{ Pattern: JSON.stringify({ dynamodb: { NewImage: { entity: { S: ["Document"] }, status: { S: ["confirmed"] } } } }) }],
+      },
+      FunctionResponseTypes: ["ReportBatchItemFailures"],
+      BisectBatchOnFunctionError: true,
+      MaximumRetryAttempts: 3,
+      DestinationConfig: { OnFailure: { Destination: Match.anyValue() } },
+    });
+  });
+
+  it("archives receipt events and routes ReceiptConfirmed to the reminder function", () => {
+    template.resourceCountIs("AWS::Events::EventBus", 1);
+    template.hasResourceProperties("AWS::Events::Archive", { EventPattern: { source: ["jodmubmib.receipts"] } });
+    template.hasResourceProperties("AWS::Events::Rule", {
+      EventBusName: Match.anyValue(),
+      EventPattern: { source: ["jodmubmib.receipts"], "detail-type": ["ReceiptConfirmed"] },
+      Targets: [Match.objectLike({ RetryPolicy: { MaximumRetryAttempts: 4, MaximumEventAgeInSeconds: 3600 } })],
+    });
+  });
+
+  it("gives each function only the actions it uses", () => {
+    expect(actionsOf("EVENT_BUS_NAME")).toEqual([
+      "dynamodb:DescribeStream",
+      "dynamodb:GetRecords",
+      "dynamodb:GetShardIterator",
+      "dynamodb:ListStreams",
+      "events:PutEvents",
+      "sqs:GetQueueAttributes",
+      "sqs:GetQueueUrl",
+      "sqs:SendMessage",
+    ]);
+    expect(actionsOf("TABLE_NAME")).toEqual(["dynamodb:PutItem", "sqs:SendMessage"]);
+  });
+});

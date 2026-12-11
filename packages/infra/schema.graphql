@@ -10,6 +10,12 @@ type Query {
   documents(userId: ID!, limit: Int, nextToken: String): DocumentConnection!
   "One receipt, or null if it does not exist for this user (access pattern 2)."
   document(userId: ID!, id: ID!): ReceiptDocument
+  """
+  The reminder with the highest due mileage, or null if no receipt has been confirmed yet
+  (access pattern 7). Reminders are created asynchronously after a confirmation (ADR 0005), so
+  a confirmation is reflected here within a few seconds, not immediately.
+  """
+  nextReminder(userId: ID!): Reminder
 }
 
 type Mutation {
@@ -104,4 +110,11 @@ input ReceiptItemInput {
   name: String!
   qty: Float
   unitPrice: Float
+}
+
+"The next service, one interval (10,000 km) after the recorded service."
+type Reminder {
+  sourceDocumentId: ID!
+  dueMileage: Int!
+  lastServiceDate: AWSDate!
 }
