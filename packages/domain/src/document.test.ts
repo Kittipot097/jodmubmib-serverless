@@ -52,6 +52,15 @@ describe("document lifecycle", () => {
     });
   });
 
+  it("fails at once on a permanent error", () => {
+    const extracting = unwrap(startExtraction(uploaded));
+    expect(unwrap(failExtraction(extracting, "unsupported image", { permanent: true }))).toMatchObject({
+      status: "failed",
+      reason: "unsupported image",
+      retryable: false,
+    });
+  });
+
   it("allows restarting a retryable failure", () => {
     const failed: ReceiptDocument = { ...base, status: "failed", reason: "throttled", retryable: true };
     expect(unwrap(startExtraction(failed)).attempt).toBe(1);

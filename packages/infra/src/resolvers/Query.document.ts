@@ -2,7 +2,7 @@
 // belonging to someone else simply is not found.
 import { util, type Context } from "@aws-appsync/utils";
 import * as ddb from "@aws-appsync/utils/dynamodb";
-import { documentSk, userPk, type TableKey } from "./keys";
+import { documentSk, userPk, type TableKey } from "@jodmubmib/domain/table";
 import { toGqlDocument, type DocumentItem } from "./mapping";
 
 type Args = { userId: string; id: string };

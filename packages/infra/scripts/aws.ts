@@ -7,7 +7,7 @@ import { BatchWriteCommand, DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb
 import { fromNodeProviderChain } from "@aws-sdk/credential-providers";
 import { sampleDocuments } from "@jodmubmib/domain";
 import { SignatureV4 } from "@smithy/signature-v4";
-import { toDocumentItem } from "../src/resolvers/mapping";
+import { toDocumentItem } from "@jodmubmib/domain/table";
 
 export const REGION = "ap-southeast-1";
 const STACK_NAME = "JodMubMib";

@@ -1,11 +1,9 @@
 import { sampleDocuments, type ReceiptDocument } from "@jodmubmib/domain";
 import { describe, expect, it } from "vitest";
-import { documentSk, reminderSk, userPk } from "../src/resolvers/keys";
 import {
   confirmInputProblem,
   fromConfirmInput,
   pageSize,
-  toDocumentItem,
   toGqlDocument,
   toGqlReceiptData,
   type ConfirmReceiptInput,
@@ -20,21 +18,6 @@ const validInput: ConfirmReceiptInput = {
   totalAmount: 3_400,
   items: [{ category: "PART", name: "Front brake pads", qty: 1, unitPrice: 2_600 }],
 };
-
-describe("keys", () => {
-  it("builds keys from docs/data-model.md", () => {
-    expect(userPk("u1")).toBe("USER#u1");
-    expect(documentSk("doc_01")).toBe("DOC#doc_01");
-    expect(reminderSk("doc_01")).toBe("REMINDER#doc_01");
-  });
-});
-
-describe("toDocumentItem", () => {
-  it("adds the keys and entity type to the domain object", () => {
-    const doc: ReceiptDocument = { ...base, status: "uploaded" };
-    expect(toDocumentItem(doc)).toEqual({ ...doc, PK: "USER#user_demo", SK: "DOC#doc_x", entity: "Document" });
-  });
-});
 
 describe("toGqlDocument", () => {
   it.each<[ReceiptDocument, string]>([

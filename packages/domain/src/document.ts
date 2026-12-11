@@ -66,14 +66,20 @@ export function completeExtraction(
   return ok({ ...rest, status: "needs_review", extracted });
 }
 
+/**
+ * Record a failed attempt. Below the attempt limit the document stays `extracting` with the next
+ * attempt number, so the caller retries. `permanent` failures (e.g. an unreadable image) skip
+ * the remaining attempts, because retrying cannot change the outcome.
+ */
 export function failExtraction(
   doc: ReceiptDocument,
   reason: string,
+  { permanent = false }: { permanent?: boolean } = {},
 ): Result<ReceiptDocument, TransitionError> {
   if (doc.status !== "extracting") {
     return err({ kind: "invalid_transition", from: doc.status, to: "failed" });
   }
-  if (doc.attempt < MAX_EXTRACTION_ATTEMPTS) return ok({ ...doc, attempt: doc.attempt + 1 });
+  if (!permanent && doc.attempt < MAX_EXTRACTION_ATTEMPTS) return ok({ ...doc, attempt: doc.attempt + 1 });
   const { attempt: _attempt, ...rest } = doc;
   return ok({ ...rest, status: "failed", reason, retryable: false });
 }

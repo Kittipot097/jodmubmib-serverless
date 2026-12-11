@@ -1,7 +1,7 @@
 // Access pattern 1: a user's receipts, newest first.
 import { util, type Context } from "@aws-appsync/utils";
 import * as ddb from "@aws-appsync/utils/dynamodb";
-import { DOC_PREFIX, userPk, type TableKey } from "./keys";
+import { DOC_PREFIX, userPk, type TableKey } from "@jodmubmib/domain/table";
 import { pageSize, toGqlDocument, type DocumentItem } from "./mapping";
 
 type Args = { userId: string; limit?: number | null; nextToken?: string | null };

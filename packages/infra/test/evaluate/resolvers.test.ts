@@ -11,7 +11,7 @@ import { AppSyncClient, EvaluateCodeCommand } from "@aws-sdk/client-appsync";
 import { sampleDocuments } from "@jodmubmib/domain";
 import { describe, expect, it } from "vitest";
 import { bundleResolver } from "../../src/bundle";
-import { documentSk, userPk } from "../../src/resolvers/keys";
+import { documentSk, userPk } from "@jodmubmib/domain/table";
 
 const enabled = process.env.APPSYNC_EVALUATE === "1";
 const client = new AppSyncClient({ region: "ap-southeast-1" });

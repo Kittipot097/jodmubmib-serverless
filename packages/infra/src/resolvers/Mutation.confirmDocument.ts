@@ -2,7 +2,7 @@
 // if two requests confirm the same receipt, exactly one succeeds.
 import { util, type Context } from "@aws-appsync/utils";
 import * as ddb from "@aws-appsync/utils/dynamodb";
-import { documentSk, userPk } from "./keys";
+import { documentSk, userPk } from "@jodmubmib/domain/table";
 import { confirmInputProblem, fromConfirmInput, toGqlDocument, type ConfirmReceiptInput, type DocumentItem } from "./mapping";
 
 type Args = { userId: string; id: string; data: ConfirmReceiptInput };
