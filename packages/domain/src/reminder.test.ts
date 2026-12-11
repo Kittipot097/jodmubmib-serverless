@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ReceiptDocument } from "./document";
-import { reminderFromConfirmed, reminderIdFor, reminderStatus, REMINDER_INTERVAL_KM } from "./reminder";
+import { nextReminder, reminderFor, reminderFromConfirmed, reminderIdFor, reminderStatus, REMINDER_INTERVAL_KM } from "./reminder";
 
 const confirmed: Extract<ReceiptDocument, { status: "confirmed" }> = {
   status: "confirmed",
@@ -31,6 +31,26 @@ describe("reminderFromConfirmed", () => {
   it("returns null if mileage or date is missing", () => {
     expect(reminderFromConfirmed({ ...confirmed, data: { ...confirmed.data, mileage: null } })).toBeNull();
     expect(reminderFromConfirmed({ ...confirmed, data: { ...confirmed.data, service_date: null } })).toBeNull();
+  });
+});
+
+describe("reminderFor", () => {
+  it("matches the reminder derived from the confirmed document", () => {
+    expect(reminderFor({ userId: "u1", documentId: "doc_9", serviceDate: "2026-12-01", mileage: 40_000 })).toEqual(
+      reminderFromConfirmed(confirmed),
+    );
+  });
+});
+
+describe("nextReminder", () => {
+  const at = (documentId: string, mileage: number) => reminderFor({ userId: "u1", documentId, serviceDate: "2026-01-01", mileage });
+
+  it("picks the highest due mileage, whatever the order the receipts arrived in", () => {
+    expect(nextReminder([at("a", 30_000), at("b", 52_000), at("c", 41_000)])?.sourceDocumentId).toBe("b");
+  });
+
+  it("is null without reminders", () => {
+    expect(nextReminder([])).toBeNull();
   });
 });
 

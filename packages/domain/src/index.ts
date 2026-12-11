@@ -6,3 +6,4 @@ export * from "./scoring";
 export * from "./fixtures";
 export * from "./table";
 export * from "./ids";
+export * from "./events";
