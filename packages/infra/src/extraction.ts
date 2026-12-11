@@ -9,16 +9,25 @@ import type * as logs from "aws-cdk-lib/aws-logs";
 import * as s3 from "aws-cdk-lib/aws-s3";
 import * as sqs from "aws-cdk-lib/aws-sqs";
 import { Construct } from "constructs";
+import { ReceiptGuardrail } from "./guardrail";
 import { nodeFunction } from "./node-function";
 
 /** Must match UPLOAD_PREFIX in packages/functions/src/extract/upload.ts. */
 const UPLOAD_PREFIX = "uploads/";
 
+export type ExtractionPipelineProps = {
+  table: dynamodb.ITableV2;
+  /** Browser origins allowed to POST images straight to the bucket (S3 CORS). */
+  webOrigins: string[];
+};
+
 /**
- * Receipt extraction (ADR 0004):
+ * Receipt extraction (ADR 0004, ADR 0006):
  *
- *   S3 uploads/<userId>/<docId>.<ext> ─► EventBridge rule ─► extract Lambda ─► Bedrock (Converse)
- *                                                                  └─► DynamoDB: uploaded → extracting → needs_review | failed
+ *   createUpload (AppSync → Lambda) ─► presigned POST ─► browser uploads to S3
+ *   S3 uploads/<userId>/<docId>.<ext> ─► EventBridge rule ─► extract Lambda
+ *        ─► Guardrail (image) ─► Bedrock (Converse) ─► Guardrail (mask text)
+ *        └─► DynamoDB: uploaded → extracting → needs_review | failed
  *
  * Failed attempts are retried by Lambda's async retry (2 retries = 3 attempts, the domain's
  * MAX_EXTRACTION_ATTEMPTS). Events that still fail land in a dead-letter queue.
@@ -28,8 +37,11 @@ export class ExtractionPipeline extends Construct {
   readonly function: NodejsFunction;
   readonly deadLetterQueue: sqs.Queue;
   readonly logGroup: logs.LogGroup;
+  readonly guardrail: ReceiptGuardrail;
+  /** Direct Lambda resolver for Mutation.createUpload. */
+  readonly uploadTargetFunction: NodejsFunction;
 
-  constructor(scope: Construct, id: string, props: { table: dynamodb.ITableV2 }) {
+  constructor(scope: Construct, id: string, props: ExtractionPipelineProps) {
     super(scope, id);
     const { region, account } = Stack.of(this);
 
@@ -39,6 +51,8 @@ export class ExtractionPipeline extends Construct {
       enforceSSL: true,
       eventBridgeEnabled: true,
       lifecycleRules: [{ abortIncompleteMultipartUploadAfter: Duration.days(1) }],
+      // The browser POSTs the image directly (presigned POST); nothing else is allowed cross-origin.
+      cors: [{ allowedMethods: [s3.HttpMethods.POST], allowedOrigins: props.webOrigins, allowedHeaders: ["*"], maxAge: 3000 }],
       // Portfolio stack: `cdk destroy` must leave nothing billable behind.
       removalPolicy: RemovalPolicy.DESTROY,
       autoDeleteObjects: true,
@@ -48,6 +62,8 @@ export class ExtractionPipeline extends Construct {
       retentionPeriod: Duration.days(14),
       enforceSSL: true,
     });
+
+    this.guardrail = new ReceiptGuardrail(this, "Guardrail");
 
     const extract = nodeFunction(this, "Function", {
       handler: "extract/handler.ts",
@@ -59,6 +75,8 @@ export class ExtractionPipeline extends Construct {
         TABLE_NAME: props.table.tableName,
         BUCKET_NAME: this.bucket.bucketName,
         MODEL_ID: EXTRACTION_MODEL_ID,
+        GUARDRAIL_ID: this.guardrail.guardrailId,
+        GUARDRAIL_VERSION: this.guardrail.version,
       },
       async: { retryAttempts: 2, deadLetterQueue: this.deadLetterQueue },
     });
@@ -89,6 +107,21 @@ export class ExtractionPipeline extends Construct {
           `arn:aws:bedrock:::foundation-model/${EXTRACTION_FOUNDATION_MODEL}`,
         ],
       }),
+    );
+
+    this.function.addToRolePolicy(
+      new iam.PolicyStatement({ actions: ["bedrock:ApplyGuardrail"], resources: [this.guardrail.guardrailArn] }),
+    );
+
+    // Signs upload policies. A presigned POST acts with the signer's permissions, so this role
+    // may write under uploads/ and nothing else; the policy itself pins key, type and size.
+    this.uploadTargetFunction = nodeFunction(this, "UploadTarget", {
+      handler: "upload-target/handler.ts",
+      description: "Signs a presigned POST for one receipt image (Mutation.createUpload)",
+      environment: { BUCKET_NAME: this.bucket.bucketName },
+    }).fn;
+    this.uploadTargetFunction.addToRolePolicy(
+      new iam.PolicyStatement({ actions: ["s3:PutObject"], resources: [this.bucket.arnForObjects(`${UPLOAD_PREFIX}*`)] }),
     );
 
     new events.Rule(this, "UploadCreated", {

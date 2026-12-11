@@ -3,6 +3,7 @@ import path from "node:path";
 import { App } from "aws-cdk-lib";
 import { Match, Template } from "aws-cdk-lib/assertions";
 import { beforeAll, describe, expect, it } from "vitest";
+import { THAI_REGEXES } from "../src/guardrail";
 import { JodMubMibStack } from "../src/stack";
 
 let template: Template;
@@ -10,6 +11,21 @@ let template: Template;
 beforeAll(() => {
   template = Template.fromStack(new JodMubMibStack(new App(), "Test", { env: { region: "ap-southeast-1" } }));
 });
+
+type Statement = { Action: string | string[]; Resource: unknown };
+
+/** IAM statements of the function whose environment variables are exactly `envVars`. */
+function statementsOfFunctionWithEnv(...envVars: string[]): Statement[] {
+  const fns = Object.values(template.findResources("AWS::Lambda::Function")).filter((r) => {
+    const vars = Object.keys((r.Properties as { Environment?: { Variables?: object } }).Environment?.Variables ?? {});
+    return vars.filter((v) => v !== "NODE_OPTIONS").sort().join() === [...envVars].sort().join();
+  });
+  expect(fns).toHaveLength(1);
+  const role = (fns[0]?.Properties as { Role: { "Fn::GetAtt": [string, string] } }).Role["Fn::GetAtt"][0];
+  return Object.values(template.findResources("AWS::IAM::Policy"))
+    .filter((p) => JSON.stringify(p.Properties.Roles).includes(role))
+    .flatMap((p) => p.Properties.PolicyDocument.Statement as Statement[]);
+}
 
 describe("table", () => {
   it("uses the generic single-table keys, on-demand billing and point-in-time recovery", () => {
@@ -49,21 +65,100 @@ describe("GraphQL API", () => {
     });
   });
 
-  it("attaches a bundled APPSYNC_JS resolver to every root field in the schema", () => {
-    const resolvers = Object.values(template.findResources("AWS::AppSync::Resolver"));
+  it("attaches a resolver to every root field: bundled APPSYNC_JS, except the Lambda-backed createUpload", () => {
+    const all = Object.values(template.findResources("AWS::AppSync::Resolver"));
     const schema = readFileSync(path.join(import.meta.dirname, "..", "schema.graphql"), "utf8");
     const rootFields = ["Query", "Mutation"].flatMap((type) => {
       const body = schema.split(`type ${type} {`)[1]?.split("\n}")[0] ?? "";
       return [...body.matchAll(/^\s{2}(\w+)\(/gm)].map((m) => `${type}.${m[1]}`);
     });
+    const name = (r: (typeof all)[number]) => `${r.Properties.TypeName}.${r.Properties.FieldName}`;
 
-    expect(resolvers.map((r) => `${r.Properties.TypeName}.${r.Properties.FieldName}`).sort()).toEqual(rootFields.sort());
+    expect(all.map(name).sort()).toEqual(rootFields.sort());
+    const resolvers = all.filter((r) => name(r) !== "Mutation.createUpload");
+    expect(resolvers).toHaveLength(all.length - 1);
     for (const r of resolvers) {
       expect(r.Properties.Runtime).toEqual({ Name: "APPSYNC_JS", RuntimeVersion: "1.0.0" });
       expect(r.Properties.Code).toContain('from "@aws-appsync/utils"');
       // Local modules are inlined; AppSync cannot resolve relative imports.
       expect(r.Properties.Code).not.toMatch(/from "\.\.?\//);
     }
+  });
+});
+
+describe("upload", () => {
+  it("resolves createUpload directly with the upload target function, which may only invoke it", () => {
+    template.hasResourceProperties("AWS::AppSync::Resolver", {
+      FieldName: "createUpload",
+      Kind: "UNIT",
+      // No code or mapping templates: a direct Lambda resolver.
+      Runtime: Match.absent(),
+      Code: Match.absent(),
+      RequestMappingTemplate: Match.absent(),
+    });
+    template.hasResourceProperties("AWS::AppSync::DataSource", { Type: "AWS_LAMBDA" });
+    template.hasResourceProperties("AWS::IAM::Policy", {
+      PolicyDocument: { Statement: [Match.objectLike({ Action: "lambda:InvokeFunction", Resource: Match.anyValue() })] },
+    });
+  });
+
+  it("lets browsers POST to the bucket from the configured origins only", () => {
+    template.hasResourceProperties("AWS::S3::Bucket", {
+      CorsConfiguration: { CorsRules: [Match.objectLike({ AllowedMethods: ["POST"], AllowedOrigins: ["http://localhost:3000"] })] },
+    });
+  });
+
+  it("lets the signing function write under uploads/ and do nothing else", () => {
+    const statements = statementsOfFunctionWithEnv("BUCKET_NAME");
+    expect(statements.flatMap((s) => [s.Action].flat())).toEqual(["s3:PutObject"]);
+    expect(JSON.stringify(statements[0]?.Resource)).toContain("/uploads/*");
+  });
+});
+
+describe("guardrail", () => {
+  const props = () => Object.values(template.findResources("AWS::Bedrock::Guardrail"))[0]?.Properties as {
+    ContentPolicyConfig: { FiltersConfig: { Type: string; InputModalities: string[]; OutputStrength: string }[] };
+    SensitiveInformationPolicyConfig: {
+      PiiEntitiesConfig: { Type: string; Action: string }[];
+      RegexesConfig: { Name: string; Pattern: string; Action: string }[];
+    };
+  };
+
+  it("screens images only, for the categories available in ap-southeast-1", () => {
+    template.resourceCountIs("AWS::Bedrock::Guardrail", 1);
+    const filters = props().ContentPolicyConfig.FiltersConfig;
+    expect(filters.map((f) => f.Type).sort()).toEqual(["HATE", "INSULTS", "SEXUAL", "VIOLENCE"]);
+    for (const f of filters) {
+      expect(f.InputModalities).toEqual(["IMAGE"]);
+      expect(f.OutputStrength).toBe("NONE");
+    }
+  });
+
+  it("masks personal data instead of blocking the receipt", () => {
+    const { PiiEntitiesConfig, RegexesConfig } = props().SensitiveInformationPolicyConfig;
+    expect([...PiiEntitiesConfig, ...RegexesConfig].every((e) => e.Action === "ANONYMIZE")).toBe(true);
+    expect(RegexesConfig.map((r) => r.Name)).toEqual(["THAI_PHONE", "THAI_NATIONAL_ID"]);
+  });
+
+  it.each([
+    ["THAI_PHONE", ["081-234-5678", "0812345678", "02-123-4567", "02 123 4567"], ["52,310 km", "1250"]],
+    ["THAI_NATIONAL_ID", ["1-2345-67890-12-3", "1234567890123"], ["081-234-5678", "2026-12-10"]],
+  ])("%s matches Thai formats and not mileage, prices or dates", (name, matches, misses) => {
+    const pattern = new RegExp(THAI_REGEXES.find((r) => r.name === name)?.pattern ?? "^$");
+    for (const m of matches) expect(m).toMatch(pattern);
+    for (const m of misses) expect(m).not.toMatch(pattern);
+  });
+
+  it("pins the extract function to a published version, not the DRAFT", () => {
+    template.resourceCountIs("AWS::Bedrock::GuardrailVersion", 1);
+    template.hasResourceProperties("AWS::Lambda::Function", {
+      Environment: {
+        Variables: Match.objectLike({
+          GUARDRAIL_ID: { "Fn::GetAtt": [Match.stringLikeRegexp("Guardrail"), "GuardrailId"] },
+          GUARDRAIL_VERSION: { "Fn::GetAtt": [Match.stringLikeRegexp("GuardrailVersion"), "Version"] },
+        }),
+      },
+    });
   });
 });
 
@@ -124,7 +219,14 @@ describe("extraction pipeline", () => {
   it("gives the function exactly the actions it uses, on its own resources", () => {
     const statements = statementsOf(extractRole());
     const actions = statements.flatMap((s) => [s.Action].flat()).sort();
-    expect(actions).toEqual(["bedrock:InvokeModel", "dynamodb:GetItem", "dynamodb:PutItem", "s3:GetObject", "sqs:SendMessage"]);
+    expect(actions).toEqual([
+      "bedrock:ApplyGuardrail",
+      "bedrock:InvokeModel",
+      "dynamodb:GetItem",
+      "dynamodb:PutItem",
+      "s3:GetObject",
+      "sqs:SendMessage",
+    ]);
 
     const resources = JSON.stringify(statements.map((s) => s.Resource));
     expect(resources).not.toMatch(/"\*"/);
@@ -134,26 +236,18 @@ describe("extraction pipeline", () => {
         expect.stringContaining("foundation-model/anthropic.claude-haiku-4-5-20251001-v1:0"),
       ]),
     );
+    const guardrail = statements.find((s) => s.Action === "bedrock:ApplyGuardrail");
+    expect(guardrail?.Resource).toEqual({ "Fn::GetAtt": [expect.stringMatching(/Guardrail/), "GuardrailArn"] });
     const s3 = statements.find((s) => s.Action === "s3:GetObject");
     expect(JSON.stringify(s3?.Resource)).toContain("/uploads/*");
   });
 });
 
 describe("reminder pipeline", () => {
-  /** IAM actions granted to the function whose environment variables are exactly `envVars`. */
-  const actionsOf = (...envVars: string[]) => {
-    const fns = Object.values(template.findResources("AWS::Lambda::Function")).filter((r) => {
-      const vars = Object.keys((r.Properties as { Environment?: { Variables?: object } }).Environment?.Variables ?? {});
-      return vars.filter((v) => v !== "NODE_OPTIONS").sort().join() === [...envVars].sort().join();
-    });
-    expect(fns).toHaveLength(1);
-    const role = (fns[0]?.Properties as { Role: { "Fn::GetAtt": [string, string] } }).Role["Fn::GetAtt"][0];
-    return Object.values(template.findResources("AWS::IAM::Policy"))
-      .filter((p) => JSON.stringify(p.Properties.Roles).includes(role))
-      .flatMap((p) => p.Properties.PolicyDocument.Statement as { Action: string | string[] }[])
+  const actionsOf = (...envVars: string[]) =>
+    statementsOfFunctionWithEnv(...envVars)
       .flatMap((s) => [s.Action].flat())
       .sort();
-  };
 
   it("streams new images from the table", () => {
     template.hasResourceProperties("AWS::DynamoDB::GlobalTable", { StreamSpecification: { StreamViewType: "NEW_IMAGE" } });

@@ -24,6 +24,33 @@ type Mutation {
   InvalidTransition unless the receipt is currently NeedsReviewDocument.
   """
   confirmDocument(userId: ID!, id: ID!, data: ConfirmReceiptInput!): ConfirmedDocument!
+  """
+  Start uploading one receipt image (access pattern 4 begins here). Returns an S3 presigned POST
+  that is valid for 5 minutes and accepts exactly one image of the given type, up to 3.75 MB.
+  The document appears in `documents` once the image has arrived, usually within seconds
+  (ADR 0006).
+  """
+  createUpload(userId: ID!, imageType: ImageType!): UploadTarget!
+}
+
+"JPEG and PNG only: the formats the Guardrail image filter can screen."
+enum ImageType {
+  JPEG
+  PNG
+}
+
+type UploadTarget {
+  "The id the document will have; the browser can wait for it to appear."
+  documentId: ID!
+  url: AWSURL!
+  "Form fields to send, in this order, before the file field."
+  fields: [FormField!]!
+  expiresAt: AWSDateTime!
+}
+
+type FormField {
+  name: String!
+  value: String!
 }
 
 type DocumentConnection {

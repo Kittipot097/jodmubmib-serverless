@@ -91,7 +91,36 @@ export class JodMubMibStack extends Stack {
       this.api.addSchemaDependency(resolver);
     }
 
-    this.extraction = new ExtractionPipeline(this, "Extraction", { table: this.table });
+    this.extraction = new ExtractionPipeline(this, "Extraction", {
+      table: this.table,
+      webOrigins: (this.node.tryGetContext("webOrigins") as string[] | undefined) ?? ["http://localhost:3000"],
+    });
+
+    // Mutation.createUpload signs an S3 upload policy, which needs SigV4 and therefore a Lambda:
+    // APPSYNC_JS resolvers have no crypto. A direct Lambda resolver (no mapping code) passes the
+    // arguments through and returns the function's result (ADR 0006).
+    const uploadSourceRole = new iam.Role(this, "UploadSourceRole", {
+      assumedBy: new iam.ServicePrincipal("appsync.amazonaws.com"),
+      description: "AppSync data source for the upload target function",
+    });
+    uploadSourceRole.addToPolicy(
+      new iam.PolicyStatement({ actions: ["lambda:InvokeFunction"], resources: [this.extraction.uploadTargetFunction.functionArn] }),
+    );
+    const uploadSource = new appsync.CfnDataSource(this, "UploadTargetSource", {
+      apiId: this.api.apiId,
+      name: "UploadTarget",
+      type: "AWS_LAMBDA",
+      serviceRoleArn: uploadSourceRole.roleArn,
+      lambdaConfig: { lambdaFunctionArn: this.extraction.uploadTargetFunction.functionArn },
+    });
+    const createUpload = new appsync.CfnResolver(this, "MutationcreateUploadResolver", {
+      apiId: this.api.apiId,
+      typeName: "Mutation",
+      fieldName: "createUpload",
+      kind: "UNIT",
+      dataSourceName: uploadSource.attrName,
+    });
+    this.api.addSchemaDependency(createUpload);
     this.reminders = new ReminderPipeline(this, "Reminders", { table: this.table });
 
     new CfnOutput(this, "GraphqlUrl", { value: this.api.graphqlUrl });
@@ -100,6 +129,8 @@ export class JodMubMibStack extends Stack {
     new CfnOutput(this, "UploadsBucketName", { value: this.extraction.bucket.bucketName });
     new CfnOutput(this, "ExtractLogGroupName", { value: this.extraction.logGroup.logGroupName });
     new CfnOutput(this, "ExtractDeadLetterQueueUrl", { value: this.extraction.deadLetterQueue.queueUrl });
+    new CfnOutput(this, "GuardrailId", { value: this.extraction.guardrail.guardrailId });
+    new CfnOutput(this, "GuardrailVersion", { value: this.extraction.guardrail.version });
     new CfnOutput(this, "EventBusName", { value: this.reminders.bus.eventBusName });
     new CfnOutput(this, "ReminderLogGroupName", { value: this.reminders.reminderLogGroup.logGroupName });
     new CfnOutput(this, "ReminderDeadLetterQueueUrl", { value: this.reminders.deadLetterQueue.queueUrl });
