@@ -53,6 +53,11 @@ export const CONFIRM_DOCUMENT = /* GraphQL */ `
   }
   ${DOCUMENT}`;
 
+export const CREATE_UPLOAD = /* GraphQL */ `
+  mutation CreateUpload($userId: ID!, $imageType: ImageType!) {
+    createUpload(userId: $userId, imageType: $imageType) { documentId url fields { name value } expiresAt }
+  }`;
+
 export const NEXT_REMINDER = /* GraphQL */ `
   query NextReminder($userId: ID!) {
     nextReminder(userId: $userId) { sourceDocumentId dueMileage lastServiceDate }
@@ -148,6 +153,13 @@ const GqlReminder = z.object({
   lastServiceDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
 });
 
+const GqlUploadTarget = z.object({
+  documentId: z.string(),
+  url: z.url({ protocol: /^https$/ }),
+  fields: z.array(z.object({ name: z.string(), value: z.string() })),
+  expiresAt: z.string(),
+});
+
 const Page = z.object({ items: z.array(z.unknown()), nextToken: z.string().nullable() });
 
 /** Upper bound on pages fetched for one list, so a bug cannot loop forever. */
@@ -187,6 +199,11 @@ export function createAppSyncStore(send: GraphqlTransport): DocumentStore {
       if (data.nextReminder === null) return null;
       const r = GqlReminder.parse(data.nextReminder);
       return { id: reminderIdFor(r.sourceDocumentId), userId, ...r };
+    },
+
+    async createUpload(userId, imageType) {
+      const data = dataOrThrow(await send(CREATE_UPLOAD, { userId, imageType }), "CreateUpload");
+      return ok(GqlUploadTarget.parse(data.createUpload));
     },
   };
 }

@@ -1,5 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
-import { CONFIRM_DOCUMENT, GET_DOCUMENT, LIST_DOCUMENTS, NEXT_REMINDER, createAppSyncStore, type GraphqlTransport } from "./appsync-store";
+import {
+  CONFIRM_DOCUMENT,
+  CREATE_UPLOAD,
+  GET_DOCUMENT,
+  LIST_DOCUMENTS,
+  NEXT_REMINDER,
+  createAppSyncStore,
+  type GraphqlTransport,
+} from "./appsync-store";
+import { createInMemoryStore } from "./document-store";
 import type { ConfirmedDocument } from "./document-store";
 
 const gqlData = {
@@ -122,5 +131,34 @@ describe("AppSync store", () => {
     expect(await createAppSyncStore(fakeTransport({ data: { nextReminder: null } })).nextReminder("u")).toBeNull();
     const bad = fakeTransport({ data: { nextReminder: { sourceDocumentId: "d", dueMileage: -5, lastServiceDate: "x" } } });
     await expect(createAppSyncStore(bad).nextReminder("u")).rejects.toThrow();
+  });
+});
+
+describe("uploads", () => {
+  const target = {
+    documentId: "01KC5Z3V2WJ8Q6Y1T0N4R9M7HX",
+    url: "https://bucket.s3.ap-southeast-1.amazonaws.com/",
+    fields: [{ name: "key", value: "uploads/user_demo/01KC5Z3V2WJ8Q6Y1T0N4R9M7HX.jpg" }],
+    expiresAt: "2026-12-11T10:05:00.000Z",
+  };
+
+  it("asks AppSync for an upload target and parses it", async () => {
+    const send = fakeTransport({ data: { createUpload: target } });
+    expect(await createAppSyncStore(send).createUpload("user_demo", "JPEG")).toEqual({ ok: true, value: target });
+    expect(send).toHaveBeenCalledWith(CREATE_UPLOAD, { userId: "user_demo", imageType: "JPEG" });
+  });
+
+  it("refuses an upload URL that is not HTTPS", async () => {
+    const send = fakeTransport({ data: { createUpload: { ...target, url: "http://bucket/" } } });
+    await expect(createAppSyncStore(send).createUpload("user_demo", "JPEG")).rejects.toThrow();
+  });
+
+  it("surfaces resolver errors", async () => {
+    const send = fakeTransport({ errors: [{ message: "userId: invalid", errorType: "BadRequest" }] });
+    await expect(createAppSyncStore(send).createUpload("bad id", "PNG")).rejects.toThrow(/BadRequest/);
+  });
+
+  it("is unavailable in memory, where there is no bucket", async () => {
+    expect(await createInMemoryStore([]).createUpload("u", "JPEG")).toEqual({ ok: false, error: { kind: "uploads_unavailable" } });
   });
 });

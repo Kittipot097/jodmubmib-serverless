@@ -1,15 +1,21 @@
 import Link from "next/link";
 import { connection } from "next/server";
 import type { ReceiptDocument } from "@jodmubmib/domain";
+import { AutoRefresh } from "@/components/AutoRefresh";
 import { StatusBadge } from "@/components/StatusBadge";
+import { UploadForm } from "@/components/UploadForm";
 import { DEMO_USER_ID, documentStore } from "@/lib/document-store";
+import { isProcessing, parseDocumentId } from "@/lib/upload";
 
-// Server Component: data is fetched on the server; no client JS is shipped for this list.
-export default async function HomePage() {
+// Server Component: data is fetched on the server. Only the upload form and the refresher ship JS.
+export default async function HomePage({ searchParams }: PageProps<"/">) {
   // Render per request: the data lives in DynamoDB, not in the build output.
   await connection();
+  const justUploaded = parseDocumentId((await searchParams).uploaded);
   const store = await documentStore();
   const [docs, next] = await Promise.all([store.list(DEMO_USER_ID), store.nextReminder(DEMO_USER_ID)]);
+  const processing = isProcessing(docs, justUploaded);
+  const arriving = justUploaded !== null && !docs.some((d) => d.id === justUploaded);
 
   return (
     <div className="space-y-8">
@@ -27,11 +33,32 @@ export default async function HomePage() {
         )}
       </section>
 
+      <section aria-labelledby="upload-heading">
+        <h2 id="upload-heading" className="text-lg font-semibold">
+          Add a receipt
+        </h2>
+        <div className="mt-3 rounded-lg border border-[var(--border)] bg-[var(--card)] p-4">
+          <UploadForm />
+        </div>
+      </section>
+
       <section aria-labelledby="docs-heading">
         <h2 id="docs-heading" className="text-lg font-semibold">
           Receipts
         </h2>
+        {processing && (
+          <>
+            <AutoRefresh />
+            <p className="mt-1 text-sm text-[var(--muted)]">This list updates by itself while receipts are being read.</p>
+          </>
+        )}
         <ul className="mt-3 divide-y divide-[var(--border)] rounded-lg border border-[var(--border)] bg-[var(--card)]">
+          {arriving && (
+            <li className="flex items-center justify-between gap-4 p-4">
+              <p className="font-medium">New receipt</p>
+              <span className="inline-block rounded-full border border-[var(--border)] px-2 py-0.5 text-xs font-medium">Uploading…</span>
+            </li>
+          )}
           {docs.map((doc) => (
             <li key={doc.id} className="flex items-center justify-between gap-4 p-4">
               <div>

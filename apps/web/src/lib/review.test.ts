@@ -91,6 +91,7 @@ describe("confirmReview", () => {
       get: async () => needsReview,
       saveConfirmation: async () => ({ ok: false, error: { kind: "conflict" } }),
       nextReminder: async () => null,
+      createUpload: async () => ({ ok: false, error: { kind: "uploads_unavailable" } }),
     };
     expect(await confirmReview(racing, "u1", "d1", input, NOW)).toEqual({ ok: false, error: { kind: "conflict" } });
   });

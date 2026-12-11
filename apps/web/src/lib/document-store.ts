@@ -10,7 +10,12 @@ import {
   type Result,
 } from "@jodmubmib/domain";
 
+import type { ImageType, UploadTarget } from "./upload";
+
 export type ConfirmedDocument = Extract<ReceiptDocument, { status: "confirmed" }>;
+
+/** This store cannot accept uploads (the in-memory store has no bucket). */
+export type UploadsUnavailable = { kind: "uploads_unavailable" };
 
 /** The stored document is no longer `needs_review`, e.g. another request confirmed it first. */
 export type SaveConflict = { kind: "conflict" };
@@ -34,6 +39,11 @@ export interface DocumentStore {
    * reminder, created asynchronously after a confirmation (ADR 0005), so it can lag by seconds.
    */
   nextReminder(userId: string): Promise<MaintenanceReminder | null>;
+  /**
+   * Where the browser uploads one image. The document appears in `list` once the image has
+   * arrived and the extraction pipeline has picked it up (ADR 0006).
+   */
+  createUpload(userId: string, imageType: ImageType): Promise<Result<UploadTarget, UploadsUnavailable>>;
 }
 
 export function createInMemoryStore(seed: ReceiptDocument[] = sampleDocuments): DocumentStore {
@@ -62,6 +72,9 @@ export function createInMemoryStore(seed: ReceiptDocument[] = sampleDocuments): 
         .map(reminderFromConfirmed)
         .filter((r) => r !== null);
       return nextReminder(reminders);
+    },
+    async createUpload() {
+      return err({ kind: "uploads_unavailable" });
     },
   };
 }
