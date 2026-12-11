@@ -7,7 +7,7 @@ import { CloudWatchLogsClient, FilterLogEventsCommand } from "@aws-sdk/client-cl
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { EventBridgeClient, PutEventsCommand } from "@aws-sdk/client-eventbridge";
 import { DynamoDBDocumentClient, QueryCommand } from "@aws-sdk/lib-dynamodb";
-import { RECEIPT_CONFIRMED, RECEIPT_EVENTS_SOURCE, type ReceiptConfirmed } from "@jodmubmib/domain";
+import { DEMO_IDS, RECEIPT_CONFIRMED, RECEIPT_EVENTS_SOURCE, type ReceiptConfirmed } from "@jodmubmib/domain";
 import { REMINDER_PREFIX, userPk } from "@jodmubmib/domain/table";
 import { graphql, REGION, seedDemoData, stackOutputs } from "./aws";
 
@@ -71,25 +71,25 @@ async function loggedOutcomes(documentId: string, since: number): Promise<string
 }
 
 try {
-  // 1. After a reset, the next reminder is the one of the confirmed fixture doc_01 (45,200 km).
+  // 1. After a reset, the next reminder is the one of the confirmed fixture (45,200 km).
   await seedDemoData(TableName);
   const seeded = await nextReminder();
   check(
     "nextReminder reads the stored reminder",
-    seeded?.sourceDocumentId === "doc_01" && seeded.dueMileage === 55_200,
+    seeded?.sourceDocumentId === DEMO_IDS.confirmed && seeded.dueMileage === 55_200,
     JSON.stringify(seeded),
   );
 
-  // 2. Confirming doc_02 at 52,310 km through the API: the pipeline creates its reminder and the
+  // 2. Confirming the needs-review fixture at 52,310 km through the API: the pipeline creates its reminder and the
   //    next reminder moves to 62,310 km.
   const started = Date.now();
   const confirmed = await graphql<{ confirmDocument: { id: string } }>(GraphqlUrl, CONFIRM, {
     userId: USER,
-    id: "doc_02",
+    id: DEMO_IDS.needsReview,
     data: { serviceDate: "2026-11-28", garageName: "Smoke Test Garage", mileage: 52_310, items: [] },
   });
-  check("confirm doc_02 through AppSync", confirmed.body.data?.confirmDocument.id === "doc_02", JSON.stringify(confirmed.body.errors ?? ""));
-  const moved = await waitForReminderFrom("doc_02", started);
+  check("confirm the needs-review fixture through AppSync", confirmed.body.data?.confirmDocument.id === DEMO_IDS.needsReview, JSON.stringify(confirmed.body.errors ?? ""));
+  const moved = await waitForReminderFrom(DEMO_IDS.needsReview, started);
   check(
     "next reminder moves to 62,310 km",
     moved.reminder?.dueMileage === 62_310 && moved.reminder.lastServiceDate === "2026-11-28",
@@ -101,7 +101,7 @@ try {
   const duplicate: ReceiptConfirmed = {
     version: 1,
     userId: USER,
-    documentId: "doc_02",
+    documentId: DEMO_IDS.needsReview,
     serviceDate: "2026-11-28",
     mileage: 52_310,
     confirmedAt: new Date().toISOString(),
@@ -120,7 +120,7 @@ try {
   let outcomes: string[] = [];
   for (let i = 0; i < 20 && outcomes.filter((o) => o === "duplicate").length < 2; i++) {
     await sleep(2_000);
-    outcomes = await loggedOutcomes("doc_02", started);
+    outcomes = await loggedOutcomes(DEMO_IDS.needsReview, started);
   }
   check(
     "both duplicates are recognised as duplicates",

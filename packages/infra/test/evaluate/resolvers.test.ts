@@ -8,7 +8,7 @@
  */
 import path from "node:path";
 import { AppSyncClient, EvaluateCodeCommand } from "@aws-sdk/client-appsync";
-import { reminderFor, sampleDocuments } from "@jodmubmib/domain";
+import { DEMO_IDS, reminderFor, sampleDocuments } from "@jodmubmib/domain";
 import { describe, expect, it } from "vitest";
 import { bundleResolver } from "../../src/bundle";
 import { documentSk, toReminderItem, userPk } from "@jodmubmib/domain/table";
@@ -45,7 +45,7 @@ const itemOf = (doc: object) => ({ ...doc, PK: userPk("user_demo"), SK: "DOC#x",
 
 const confirmArgs = {
   userId: "user_demo",
-  id: "doc_02",
+  id: DEMO_IDS.needsReview,
   data: {
     serviceDate: "2026-11-28",
     mileage: 52_310,
@@ -79,9 +79,9 @@ describe.runIf(enabled)("APPSYNC_JS runtime", () => {
       expect(result).toMatchObject({
         nextToken: "next",
         items: [
-          { __typename: "ConfirmedDocument", id: "doc_01" },
-          { __typename: "NeedsReviewDocument", id: "doc_02" },
-          { __typename: "ExtractingDocument", id: "doc_03", attempt: 1 },
+          { __typename: "ConfirmedDocument", id: DEMO_IDS.confirmed },
+          { __typename: "NeedsReviewDocument", id: DEMO_IDS.needsReview },
+          { __typename: "ExtractingDocument", id: DEMO_IDS.extracting, attempt: 1 },
         ],
       });
     });
@@ -89,10 +89,10 @@ describe.runIf(enabled)("APPSYNC_JS runtime", () => {
 
   describe("Query.document", () => {
     it("gets the item by the caller's partition and the document id", async () => {
-      const { result } = await evaluate("Query.document", "request", { arguments: { userId: "u1", id: "doc_02" } });
+      const { result } = await evaluate("Query.document", "request", { arguments: { userId: "u1", id: DEMO_IDS.needsReview } });
       expect(result).toMatchObject({
         operation: "GetItem",
-        key: { PK: { S: userPk("u1") }, SK: { S: documentSk("doc_02") } },
+        key: { PK: { S: userPk("u1") }, SK: { S: documentSk(DEMO_IDS.needsReview) } },
       });
     });
 
@@ -121,9 +121,9 @@ describe.runIf(enabled)("APPSYNC_JS runtime", () => {
     });
 
     it("returns the reminder, or null when there is none", async () => {
-      const item = toReminderItem(reminderFor({ userId: "user_demo", documentId: "doc_02", serviceDate: "2026-11-28", mileage: 52_310 }));
+      const item = toReminderItem(reminderFor({ userId: "user_demo", documentId: DEMO_IDS.needsReview, serviceDate: "2026-11-28", mileage: 52_310 }));
       const found = await evaluate("Query.nextReminder", "response", { arguments: {}, result: { items: [item] } });
-      expect(found.result).toEqual({ sourceDocumentId: "doc_02", dueMileage: 62_310, lastServiceDate: "2026-11-28" });
+      expect(found.result).toEqual({ sourceDocumentId: DEMO_IDS.needsReview, dueMileage: 62_310, lastServiceDate: "2026-11-28" });
       const none = await evaluate("Query.nextReminder", "response", { arguments: {}, result: { items: [] } });
       expect(none.result).toBeNull();
     });
@@ -173,7 +173,7 @@ describe.runIf(enabled)("APPSYNC_JS runtime", () => {
           confirmedAt: "2026-12-07T00:00:00.000Z",
         }),
       });
-      expect(result).toMatchObject({ __typename: "ConfirmedDocument", id: "doc_02", data: { mileage: 52_310 } });
+      expect(result).toMatchObject({ __typename: "ConfirmedDocument", id: DEMO_IDS.needsReview, data: { mileage: 52_310 } });
     });
   });
 });

@@ -27,7 +27,7 @@ One table, on-demand capacity, generic key names so that several entity types sh
 
 | Entity | PK | SK | Notes |
 |---|---|---|---|
-| Receipt document | `USER#<userId>` | `DOC#<docId>` | Document ids are time-ordered (ULIDs, `documentId` in `packages/domain/src/ids.ts`; fixtures use `doc_01`…), so sorting by SK sorts by upload time |
+| Receipt document | `USER#<userId>` | `DOC#<docId>` | Document ids are time-ordered (ULIDs, `documentId` in `packages/domain/src/ids.ts`; the fixtures too, so real uploads sort among them), so sorting by SK sorts by upload time |
 | Maintenance reminder | `USER#<userId>` | `REMINDER#<dueMileage, 9 digits>#<docId>` | Sorts by due mileage, so the next reminder is the last key (pattern 7). Derived from the confirmed receipt, which never changes, so creating the same reminder twice hits the same key (pattern 6). The first draft used `REMINDER#<docId>`, which sorts by upload order and would rank an old receipt uploaded late as "next" ([ADR 0005](adr/0005-reminders-from-domain-events.md)) |
 
 Every item also has an `entity` attribute (`Document` or `Reminder`) so that a stream consumer can

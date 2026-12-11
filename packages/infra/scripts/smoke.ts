@@ -4,7 +4,8 @@
  * Usage: pnpm --filter @jodmubmib/infra smoke
  */
 import assert from "node:assert/strict";
-import { graphql, seedDemoData, stackOutputs } from "./aws";
+import { DEMO_IDS } from "@jodmubmib/domain";
+import { graphql, seedDemoData, stackOutputs, waitForReminder } from "./aws";
 
 const { GraphqlUrl, TableName } = await stackOutputs();
 await seedDemoData(TableName);
@@ -36,24 +37,24 @@ const checks: [string, () => Promise<void>][] = [
     const res = await graphql<{ documents: { items: { __typename: string; id: string }[] } }>(GraphqlUrl, LIST, { userId: "user_demo" });
     assert.deepEqual(res.body.errors, undefined);
     assert.deepEqual(res.body.data?.documents.items.map((d) => `${d.id}:${d.__typename}`), [
-      "doc_03:ExtractingDocument",
-      "doc_02:NeedsReviewDocument",
-      "doc_01:ConfirmedDocument",
+      `${DEMO_IDS.extracting}:ExtractingDocument`,
+      `${DEMO_IDS.needsReview}:NeedsReviewDocument`,
+      `${DEMO_IDS.confirmed}:ConfirmedDocument`,
     ]);
   }],
   ["2. get one receipt, with state-specific fields", async () => {
-    const res = await graphql<{ document: { __typename: string; extracted: { mileage: number } } }>(GraphqlUrl, GET, { userId: "user_demo", id: "doc_02" });
+    const res = await graphql<{ document: { __typename: string; extracted: { mileage: number } } }>(GraphqlUrl, GET, { userId: "user_demo", id: DEMO_IDS.needsReview });
     assert.equal(res.body.data?.document.__typename, "NeedsReviewDocument");
     assert.equal(res.body.data?.document.extracted.mileage, 52_310);
   }],
   ["2. another user cannot read it", async () => {
-    const res = await graphql<{ document: null }>(GraphqlUrl, GET, { userId: "someone_else", id: "doc_02" });
+    const res = await graphql<{ document: null }>(GraphqlUrl, GET, { userId: "someone_else", id: DEMO_IDS.needsReview });
     assert.equal(res.body.data?.document, null);
   }],
   ["3. confirm a receipt that needs review", async () => {
     const res = await graphql<{ confirmDocument: { __typename: string; data: { mileage: number; garageName: string } } }>(GraphqlUrl, CONFIRM, {
       userId: "user_demo",
-      id: "doc_02",
+      id: DEMO_IDS.needsReview,
       data: {
         serviceDate: "2026-11-28",
         garageName: "Somchai Auto Service",
@@ -69,7 +70,7 @@ const checks: [string, () => Promise<void>][] = [
   ["3. confirming twice fails with InvalidTransition", async () => {
     const res = await graphql(GraphqlUrl, CONFIRM, {
       userId: "user_demo",
-      id: "doc_02",
+      id: DEMO_IDS.needsReview,
       data: { serviceDate: "2026-11-28", mileage: 52_310, items: [] },
     });
     assert.equal(res.body.errors?.[0]?.errorType, "InvalidTransition");
@@ -77,7 +78,7 @@ const checks: [string, () => Promise<void>][] = [
   ["3. invalid input is rejected before DynamoDB", async () => {
     const res = await graphql(GraphqlUrl, CONFIRM, {
       userId: "user_demo",
-      id: "doc_03",
+      id: DEMO_IDS.extracting,
       data: { serviceDate: "2026-11-28", mileage: -5, items: [] },
     });
     assert.equal(res.body.errors?.[0]?.errorType, "ValidationError");
@@ -95,6 +96,9 @@ for (const [name, run] of checks) {
   }
 }
 
+// The confirmation above starts the reminder pipeline (ADR 0005). Let its write land first, or it
+// arrives after the reset and leaves a reminder for a receipt that is back to needs_review.
+await waitForReminder(TableName, "user_demo", DEMO_IDS.needsReview);
 await seedDemoData(TableName); // leave the demo data as it was
 console.log(failed === 0 ? "\nAll checks passed; demo data reset." : `\n${failed} check(s) failed.`);
 process.exitCode = failed === 0 ? 0 : 1;

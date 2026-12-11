@@ -17,6 +17,8 @@ export type StackOutputs = {
   TableName: string;
   ApiId: string;
   UploadsBucketName: string;
+  GuardrailId: string;
+  GuardrailVersion: string;
   ExtractLogGroupName: string;
   ExtractDeadLetterQueueUrl: string;
   EventBusName: string;
@@ -29,6 +31,8 @@ const OUTPUT_KEYS: (keyof StackOutputs)[] = [
   "TableName",
   "ApiId",
   "UploadsBucketName",
+  "GuardrailId",
+  "GuardrailVersion",
   "ExtractLogGroupName",
   "ExtractDeadLetterQueueUrl",
   "EventBusName",
@@ -47,9 +51,9 @@ export async function stackOutputs(): Promise<StackOutputs> {
 }
 
 /**
- * Reset the demo user's data to the domain fixtures (overwrites, so it is safe to rerun): delete
- * the user's reminders, write the fixture documents, and write the reminders of the confirmed
- * fixtures directly.
+ * Reset the demo user's data to the domain fixtures (safe to rerun): delete every item in the
+ * demo user's partition (receipts uploaded from the web app included), write the fixture
+ * documents, and write the reminders of the confirmed fixtures directly.
  *
  * The reminders cannot be left to the pipeline: DynamoDB emits no stream record for a write that
  * changes nothing, and rewriting an unchanged fixture is exactly that.
@@ -58,17 +62,24 @@ export async function seedDemoData(tableName: string): Promise<number> {
   const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({ region: REGION }));
   const userIds = [...new Set(sampleDocuments.map((d) => d.userId))];
   for (const userId of userIds) {
-    const { Items = [] } = await ddb.send(
-      new QueryCommand({
-        TableName: tableName,
-        KeyConditionExpression: "PK = :pk AND begins_with(SK, :sk)",
-        ExpressionAttributeValues: { ":pk": userPk(userId), ":sk": REMINDER_PREFIX },
-        ProjectionExpression: "PK, SK",
-      }),
-    );
-    for (let i = 0; i < Items.length; i += 25) {
-      const keys = Items.slice(i, i + 25).map(({ PK, SK }) => ({ DeleteRequest: { Key: { PK, SK } } }));
-      await ddb.send(new BatchWriteCommand({ RequestItems: { [tableName]: keys } }));
+    const keys: Record<string, unknown>[] = [];
+    let start: Record<string, unknown> | undefined;
+    do {
+      const page = await ddb.send(
+        new QueryCommand({
+          TableName: tableName,
+          KeyConditionExpression: "PK = :pk",
+          ExpressionAttributeValues: { ":pk": userPk(userId) },
+          ProjectionExpression: "PK, SK",
+          ExclusiveStartKey: start,
+        }),
+      );
+      keys.push(...(page.Items ?? []));
+      start = page.LastEvaluatedKey;
+    } while (start);
+    for (let i = 0; i < keys.length; i += 25) {
+      const deletes = keys.slice(i, i + 25).map(({ PK, SK }) => ({ DeleteRequest: { Key: { PK, SK } } }));
+      await ddb.send(new BatchWriteCommand({ RequestItems: { [tableName]: deletes } }));
     }
   }
   const reminders = sampleDocuments.flatMap((d) => (d.status === "confirmed" ? [reminderFromConfirmed(d)] : [])).filter((r) => r !== null);
@@ -77,6 +88,26 @@ export async function seedDemoData(tableName: string): Promise<number> {
     new BatchWriteCommand({ RequestItems: { [tableName]: items.map((Item) => ({ PutRequest: { Item } })) } }),
   );
   return sampleDocuments.length;
+}
+
+/** Wait (up to `timeoutMs`) until the reminder pipeline has written the reminder of `documentId`. */
+export async function waitForReminder(tableName: string, userId: string, documentId: string, timeoutMs = 20_000): Promise<boolean> {
+  const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({ region: REGION }));
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const { Items = [] } = await ddb.send(
+      new QueryCommand({
+        TableName: tableName,
+        KeyConditionExpression: "PK = :pk AND begins_with(SK, :sk)",
+        ExpressionAttributeValues: { ":pk": userPk(userId), ":sk": REMINDER_PREFIX },
+        ProjectionExpression: "SK",
+        ConsistentRead: true,
+      }),
+    );
+    if (Items.some((i) => String(i.SK).endsWith(`#${documentId}`))) return true;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  return false;
 }
 
 export type GraphqlResponse<T> = {

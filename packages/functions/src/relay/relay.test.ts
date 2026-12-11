@@ -18,7 +18,7 @@ function record(sequenceNumber: string, item?: object) {
 const expectedEvent: ReceiptConfirmed = {
   version: 1,
   userId: "user_demo",
-  documentId: "doc_01",
+  documentId: confirmed.id,
   serviceDate: "2026-09-14",
   mileage: 45_200,
   confirmedAt: "2026-09-14T03:15:40.000Z",

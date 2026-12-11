@@ -1,15 +1,26 @@
 import type { ReceiptDocument } from "./document";
+import { documentId } from "./ids";
+
+/** A fixed ULID for a fixture, so fixtures sort among real uploads by their upload time. */
+const fixtureId = (uploadedAt: string, n: number) => documentId(Date.parse(uploadedAt), new Uint8Array(10).fill(n));
+
+/** Ids of the demo user's sample receipts, by their state after a reset. */
+export const DEMO_IDS = {
+  confirmed: fixtureId("2026-09-14T03:12:00.000Z", 1),
+  needsReview: fixtureId("2026-11-28T09:40:00.000Z", 2),
+  extracting: fixtureId("2026-12-02T14:05:00.000Z", 3),
+} as const;
 
 /**
- * Sample data used by the web app until the AppSync API exists (W2), and by tests.
+ * Sample data for the web app's in-memory store, the demo reset script and tests.
  * All names and numbers are invented.
  */
 export const sampleDocuments: ReceiptDocument[] = [
   {
     status: "confirmed",
-    id: "doc_01",
+    id: DEMO_IDS.confirmed,
     userId: "user_demo",
-    imageKey: "uploads/user_demo/doc_01.jpg",
+    imageKey: `uploads/user_demo/${DEMO_IDS.confirmed}.jpg`,
     uploadedAt: "2026-09-14T03:12:00.000Z",
     confirmedAt: "2026-09-14T03:15:40.000Z",
     data: {
@@ -26,9 +37,9 @@ export const sampleDocuments: ReceiptDocument[] = [
   },
   {
     status: "needs_review",
-    id: "doc_02",
+    id: DEMO_IDS.needsReview,
     userId: "user_demo",
-    imageKey: "uploads/user_demo/doc_02.jpg",
+    imageKey: `uploads/user_demo/${DEMO_IDS.needsReview}.jpg`,
     uploadedAt: "2026-11-28T09:40:00.000Z",
     extracted: {
       service_date: "2026-11-28",
@@ -43,9 +54,9 @@ export const sampleDocuments: ReceiptDocument[] = [
   },
   {
     status: "extracting",
-    id: "doc_03",
+    id: DEMO_IDS.extracting,
     userId: "user_demo",
-    imageKey: "uploads/user_demo/doc_03.jpg",
+    imageKey: `uploads/user_demo/${DEMO_IDS.extracting}.jpg`,
     uploadedAt: "2026-12-02T14:05:00.000Z",
     attempt: 1,
   },
