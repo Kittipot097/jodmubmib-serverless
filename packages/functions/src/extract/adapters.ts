@@ -4,6 +4,7 @@ import { err, ok } from "@jodmubmib/domain";
 import { documentSk, fromDocumentItem, toDocumentItem, userPk, type DocumentItem } from "@jodmubmib/domain/table";
 import { isConditionFailure } from "../dynamo";
 import type { DocumentRepo, ImageSource } from "./process";
+import { MAX_IMAGE_BYTES } from "./upload";
 
 /**
  * DynamoDB side of the extract Lambda: access patterns 4 and 5 in docs/data-model.md.
@@ -55,9 +56,6 @@ export function createDynamoDocuments(client: Pick<DynamoDBDocumentClient, "send
     },
   };
 }
-
-/** Bedrock accepts images up to 3.75 MB. */
-export const MAX_IMAGE_BYTES = 3_750_000;
 
 export function createS3Images(client: Pick<S3Client, "send">, bucket: string): ImageSource {
   return {

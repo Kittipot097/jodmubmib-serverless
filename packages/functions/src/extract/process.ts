@@ -1,6 +1,7 @@
 import {
   completeExtraction,
   failExtraction,
+  ok,
   startExtraction,
   type ReceiptData,
   type ReceiptDocument,
@@ -36,7 +37,9 @@ export type ExtractionProblem =
   /** The request itself was rejected (bad image, no access): retrying cannot help. */
   | { kind: "model_rejected"; message: string }
   /** The model did not call the tool, or its arguments failed the schema. */
-  | { kind: "invalid_output"; message: string };
+  | { kind: "invalid_output"; message: string }
+  /** The Guardrail refused the image (or the text): the upload is not processed further. */
+  | { kind: "blocked"; message: string };
 
 export type Usage = { inputTokens: number; outputTokens: number };
 
@@ -44,17 +47,41 @@ export interface ReceiptExtractor {
   extract(image: ReceiptImage): Promise<Result<{ data: ReceiptData; usage: Usage }, ExtractionProblem>>;
 }
 
-export type Deps = { documents: DocumentRepo; images: ImageSource; extractor: ReceiptExtractor };
+/** The checks around the model call, backed by a Bedrock Guardrail (ADR 0006). */
+export interface ContentGuard {
+  /** Refuse harmful images before they reach the model. */
+  screenImage(image: ReceiptImage): Promise<Result<void, ExtractionProblem>>;
+  /** Mask personal data the model copied into free-text fields. `masked` names what was masked. */
+  redact(data: ReceiptData): Promise<Result<{ data: ReceiptData; masked: string[] }, ExtractionProblem>>;
+}
+
+export type Deps = { documents: DocumentRepo; images: ImageSource; guard: ContentGuard; extractor: ReceiptExtractor };
 
 export type Outcome =
-  | { kind: "needs_review"; attempt: number; usage: Usage }
+  | { kind: "needs_review"; attempt: number; usage: Usage; masked: string[] }
   /** The attempt failed and another is allowed: the caller must signal failure so it is retried. */
   | { kind: "retry"; attempt: number; reason: string }
   | { kind: "failed"; reason: string }
   /** Nothing to do: a duplicate event, or another invocation owns the document. */
   | { kind: "skipped"; reason: string };
 
-function isPermanent(problem: ImageProblem | ExtractionProblem): boolean {
+type Problem = ImageProblem | ExtractionProblem;
+
+/** Image → screened → extracted → redacted, stopping at the first problem. */
+async function readImage(upload: Upload, deps: Deps): Promise<Result<{ data: ReceiptData; usage: Usage; masked: string[] }, Problem>> {
+  const image = await deps.images.load(upload.imageKey, upload.format);
+  if (!image.ok) return image;
+  // Screened first: a refused image never costs a model call.
+  const screened = await deps.guard.screenImage(image.value);
+  if (!screened.ok) return screened;
+  const extracted = await deps.extractor.extract(image.value);
+  if (!extracted.ok) return extracted;
+  const redacted = await deps.guard.redact(extracted.value.data);
+  if (!redacted.ok) return redacted;
+  return ok({ ...redacted.value, usage: extracted.value.usage });
+}
+
+function isPermanent(problem: Problem): boolean {
   return problem.kind !== "model_unavailable" && problem.kind !== "invalid_output";
 }
 
@@ -90,15 +117,14 @@ export async function processUpload(upload: Upload, deps: Deps): Promise<Outcome
   }
   const expected: Expected = { status: "extracting", attempt: doc.attempt };
 
-  const image = await deps.images.load(imageKey, upload.format);
-  const extracted = image.ok ? await deps.extractor.extract(image.value) : image;
+  const extracted = await readImage(upload, deps);
 
   if (extracted.ok) {
     const done = value(completeExtraction(doc, extracted.value.data));
     if (!(await deps.documents.replaceIf(done, expected))) {
       return { kind: "skipped", reason: "document changed during extraction" };
     }
-    return { kind: "needs_review", attempt: doc.attempt, usage: extracted.value.usage };
+    return { kind: "needs_review", attempt: doc.attempt, usage: extracted.value.usage, masked: extracted.value.masked };
   }
 
   const reason = `${extracted.error.kind}: ${extracted.error.message}`;

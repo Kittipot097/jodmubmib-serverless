@@ -18,7 +18,8 @@ describe("upload keys", () => {
       ok: true,
       value: { userId: "user_demo", documentId: "01KC0Z", imageKey: "uploads/user_demo/01KC0Z.jpg", format: "jpeg" },
     });
-    expect(parseUploadKey("uploads/u/d.webp")).toMatchObject({ ok: true, value: { format: "webp" } });
+    // The Guardrail image filter screens JPEG and PNG only, so nothing else becomes a document.
+    expect(parseUploadKey("uploads/u/d.webp")).toMatchObject({ ok: false });
     expect(parseUploadKey("uploads/u/d.png")).toMatchObject({ ok: true, value: { format: "png" } });
   });
 

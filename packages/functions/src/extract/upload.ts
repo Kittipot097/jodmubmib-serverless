@@ -1,8 +1,16 @@
 import { err, ok, type Result } from "@jodmubmib/domain";
 import { z } from "zod";
 
-/** Image formats Bedrock Converse accepts that a phone camera or screenshot produces. */
-export type ImageFormat = "jpeg" | "png" | "webp";
+/**
+ * Image formats accepted for receipts: what Bedrock Converse reads and what the Guardrail image
+ * filter can screen (JPEG and PNG only). The web app re-encodes photos to JPEG before upload.
+ */
+export type ImageFormat = "jpeg" | "png";
+
+/** Bedrock accepts images up to 3.75 MB; the upload policy and the extract Lambda both enforce it. */
+export const MAX_IMAGE_BYTES = 3_750_000;
+
+export const CONTENT_TYPES: Record<ImageFormat, string> = { jpeg: "image/jpeg", png: "image/png" };
 
 /** One uploaded receipt image, identified by its S3 key: `uploads/<userId>/<documentId>.<ext>`. */
 export type Upload = {
@@ -16,7 +24,10 @@ export type Upload = {
 export const UPLOAD_PREFIX = "uploads/";
 
 const ID = "[A-Za-z0-9_-]{1,64}";
-const KEY_PATTERN = new RegExp(`^uploads/(${ID})/(${ID})\\.(jpe?g|png|webp)$`);
+const KEY_PATTERN = new RegExp(`^uploads/(${ID})/(${ID})\\.(jpe?g|png)$`);
+
+/** A user or document id that can appear in an upload key. */
+export const KeyIdSchema = z.string().regex(new RegExp(`^${ID}$`), "must be 1-64 letters, digits, _ or -");
 
 export function uploadKey(userId: string, documentId: string, format: ImageFormat): string {
   return `${UPLOAD_PREFIX}${userId}/${documentId}.${format === "jpeg" ? "jpg" : format}`;
@@ -30,7 +41,7 @@ export function parseUploadKey(key: string): Result<Omit<Upload, "uploadedAt">, 
   const match = KEY_PATTERN.exec(key);
   if (!match) return err({ kind: "unexpected_key", key });
   const [, userId = "", documentId = "", ext = ""] = match;
-  const format: ImageFormat = ext === "png" || ext === "webp" ? ext : "jpeg";
+  const format: ImageFormat = ext === "png" ? "png" : "jpeg";
   return ok({ userId, documentId, imageKey: key, format });
 }
 

@@ -2,7 +2,8 @@ import { GetObjectCommand } from "@aws-sdk/client-s3";
 import { GetCommand, PutCommand } from "@aws-sdk/lib-dynamodb";
 import type { ReceiptDocument } from "@jodmubmib/domain";
 import { describe, expect, it, vi } from "vitest";
-import { createDynamoDocuments, createS3Images, MAX_IMAGE_BYTES } from "./adapters";
+import { createDynamoDocuments, createS3Images } from "./adapters";
+import { MAX_IMAGE_BYTES } from "./upload";
 
 const uploaded: Extract<ReceiptDocument, { status: "uploaded" }> = {
   status: "uploaded",
