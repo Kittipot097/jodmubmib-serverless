@@ -7,6 +7,7 @@ import * as iam from "aws-cdk-lib/aws-iam";
 import * as logs from "aws-cdk-lib/aws-logs";
 import type { Construct } from "constructs";
 import { bundleResolver } from "./bundle";
+import { ExtractionPipeline } from "./extraction";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -24,6 +25,7 @@ const RESOLVERS = [
 export class JodMubMibStack extends Stack {
   readonly table: dynamodb.TableV2;
   readonly api: appsync.GraphqlApi;
+  readonly extraction: ExtractionPipeline;
 
   constructor(scope: Construct, id: string, props?: StackProps) {
     super(scope, id, props);
@@ -84,8 +86,13 @@ export class JodMubMibStack extends Stack {
       this.api.addSchemaDependency(resolver);
     }
 
+    this.extraction = new ExtractionPipeline(this, "Extraction", { table: this.table });
+
     new CfnOutput(this, "GraphqlUrl", { value: this.api.graphqlUrl });
     new CfnOutput(this, "ApiId", { value: this.api.apiId });
     new CfnOutput(this, "TableName", { value: this.table.tableName });
+    new CfnOutput(this, "UploadsBucketName", { value: this.extraction.bucket.bucketName });
+    new CfnOutput(this, "ExtractLogGroupName", { value: this.extraction.logGroup.logGroupName });
+    new CfnOutput(this, "ExtractDeadLetterQueueUrl", { value: this.extraction.deadLetterQueue.queueUrl });
   }
 }

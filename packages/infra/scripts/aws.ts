@@ -12,13 +12,20 @@ import { toDocumentItem } from "@jodmubmib/domain/table";
 export const REGION = "ap-southeast-1";
 const STACK_NAME = "JodMubMib";
 
-export type StackOutputs = { GraphqlUrl: string; TableName: string; ApiId: string };
+export type StackOutputs = {
+  GraphqlUrl: string;
+  TableName: string;
+  ApiId: string;
+  UploadsBucketName: string;
+  ExtractLogGroupName: string;
+  ExtractDeadLetterQueueUrl: string;
+};
 
 export async function stackOutputs(): Promise<StackOutputs> {
   const cfn = new CloudFormationClient({ region: REGION });
   const { Stacks } = await cfn.send(new DescribeStacksCommand({ StackName: STACK_NAME }));
   const outputs = Object.fromEntries((Stacks?.[0]?.Outputs ?? []).map((o) => [o.OutputKey, o.OutputValue]));
-  for (const key of ["GraphqlUrl", "TableName", "ApiId"]) {
+  for (const key of ["GraphqlUrl", "TableName", "ApiId", "UploadsBucketName", "ExtractLogGroupName", "ExtractDeadLetterQueueUrl"]) {
     if (!outputs[key]) throw new Error(`Stack output ${key} missing. Is ${STACK_NAME} deployed?`);
   }
   return outputs as StackOutputs;

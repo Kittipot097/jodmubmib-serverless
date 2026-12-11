@@ -66,3 +66,75 @@ describe("GraphQL API", () => {
     }
   });
 });
+
+describe("extraction pipeline", () => {
+  const extractRole = () => {
+    const fns = template.findResources("AWS::Lambda::Function", { Properties: { Environment: { Variables: { MODEL_ID: Match.anyValue() } } } });
+    const [fn] = Object.values(fns);
+    return (fn?.Properties as { Role: { "Fn::GetAtt": [string, string] } }).Role["Fn::GetAtt"][0];
+  };
+
+  const statementsOf = (roleLogicalId: string) =>
+    Object.values(template.findResources("AWS::IAM::Policy"))
+      .filter((p) => JSON.stringify(p.Properties.Roles).includes(roleLogicalId))
+      .flatMap((p) => p.Properties.PolicyDocument.Statement as { Action: string | string[]; Resource: unknown }[]);
+
+  it("keeps uploads private, encrypted, TLS-only and publishing events to EventBridge", () => {
+    template.hasResourceProperties("AWS::S3::Bucket", {
+      PublicAccessBlockConfiguration: {
+        BlockPublicAcls: true,
+        BlockPublicPolicy: true,
+        IgnorePublicAcls: true,
+        RestrictPublicBuckets: true,
+      },
+      BucketEncryption: { ServerSideEncryptionConfiguration: [{ ServerSideEncryptionByDefault: { SSEAlgorithm: "AES256" } }] },
+    });
+    template.hasResourceProperties("AWS::S3::BucketPolicy", {
+      PolicyDocument: {
+        Statement: Match.arrayWith([
+          Match.objectLike({ Effect: "Deny", Action: "s3:*", Condition: { Bool: { "aws:SecureTransport": "false" } } }),
+        ]),
+      },
+    });
+    template.hasResourceProperties("Custom::S3BucketNotifications", {
+      NotificationConfiguration: { EventBridgeConfiguration: {} },
+    });
+  });
+
+  it("runs the extract function on Node 24 / arm64 with the Haiku 4.5 inference profile", () => {
+    template.hasResourceProperties("AWS::Lambda::Function", {
+      Runtime: "nodejs24.x",
+      Architectures: ["arm64"],
+      Environment: { Variables: { MODEL_ID: "global.anthropic.claude-haiku-4-5-20251001-v1:0" } },
+    });
+    template.hasResourceProperties("AWS::Lambda::EventInvokeConfig", { MaximumRetryAttempts: 2 });
+  });
+
+  it("triggers only on objects created under uploads/", () => {
+    template.hasResourceProperties("AWS::Events::Rule", {
+      EventPattern: {
+        source: ["aws.s3"],
+        "detail-type": ["Object Created"],
+        detail: { object: { key: [{ prefix: "uploads/" }] } },
+      },
+      Targets: [Match.objectLike({ RetryPolicy: { MaximumRetryAttempts: 4, MaximumEventAgeInSeconds: 3600 }, DeadLetterConfig: Match.anyValue() })],
+    });
+  });
+
+  it("gives the function exactly the actions it uses, on its own resources", () => {
+    const statements = statementsOf(extractRole());
+    const actions = statements.flatMap((s) => [s.Action].flat()).sort();
+    expect(actions).toEqual(["bedrock:InvokeModel", "dynamodb:GetItem", "dynamodb:PutItem", "s3:GetObject", "sqs:SendMessage"]);
+
+    const resources = JSON.stringify(statements.map((s) => s.Resource));
+    expect(resources).not.toMatch(/"\*"/);
+    const bedrock = statements.find((s) => s.Action === "bedrock:InvokeModel");
+    expect(bedrock?.Resource).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining("foundation-model/anthropic.claude-haiku-4-5-20251001-v1:0"),
+      ]),
+    );
+    const s3 = statements.find((s) => s.Action === "s3:GetObject");
+    expect(JSON.stringify(s3?.Resource)).toContain("/uploads/*");
+  });
+});
