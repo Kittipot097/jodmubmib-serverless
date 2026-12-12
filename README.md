@@ -4,54 +4,140 @@ Photograph a car-repair receipt, let AI read it, confirm the result, and get a r
 your next service is due.
 
 This repo is a serverless rebuild of one slice of [JodMubMib](#background), a LINE bot + web app I
-built on Next.js and Supabase. Here the same product slice is being rebuilt on AWS
-(CDK, AppSync, DynamoDB, Lambda, Bedrock), one small vertical step at a time, with the design
-decisions written down as ADRs.
+built on Next.js and Supabase. Here the same product slice runs on AWS (CDK, AppSync, DynamoDB,
+Lambda, EventBridge, Bedrock), built one small vertical step at a time, with each design decision
+written down as an [ADR](#decisions).
 
-## Status
+**In short**
 
-| Step | Scope | State |
-|---|---|---|
-| 1 | Monorepo, typed domain model, unit tests, CI gates, web UI on an in-memory store | ✅ done |
-| 2 | Single-table DynamoDB design + AppSync GraphQL API with JS resolvers, provisioned with CDK; web app reads and confirms through AppSync | ✅ done |
-| 3a | S3 upload → EventBridge → Lambda → Bedrock extraction (forced tool use, zod-validated), idempotent under duplicate events, with an eval | ✅ done |
-| 3b | DynamoDB Streams → relay → EventBridge `ReceiptConfirmed` → idempotent reminder creation; web reads the stored reminder | ✅ done |
-| 3c | Upload from the web app (presigned POST), Bedrock Guardrail around extraction | ✅ done |
-| 4a | Accessibility checks in CI: keyboard paths and axe (WCAG 2.2 AA) in Playwright, light and dark | ✅ done |
-| 4b | Architecture diagram, README for a first-time reader | planned |
-| 4c | ADR: where AI coding tools helped and where they misled | planned |
+- A typed domain model in plain TypeScript is shared by the web app, the Lambdas and the
+  infrastructure tests. Errors are values and a receipt's lifecycle is a discriminated union.
+- AppSync with JavaScript resolvers over one DynamoDB table. The keys come from a written list of
+  access patterns, and every lifecycle rule is enforced again by a condition expression at
+  write time.
+- Event-driven extraction with Bedrock that survives duplicate events. The model's output is
+  parsed with the same zod schema as the rest of the app, scored by an eval (F1 0.900 on 6
+  synthetic receipts), and wrapped in a Bedrock Guardrail.
+- Domain events from DynamoDB Streams to EventBridge, with idempotent consumers and dead-letter
+  queues.
+- Each deployed step has a smoke script that checks it against the real stack, and the ADRs
+  record the numbers measured there.
+- CI checks lint, strict types, unit tests with coverage thresholds, CDK assertions, and keyboard
+  plus axe (WCAG 2.2 AA) checks in a real browser.
 
-## Architecture (target)
+## Architecture
 
+```mermaid
+flowchart LR
+  browser(["Browser"])
+
+  subgraph web["Next.js 16 · App Router"]
+    rsc["Server Components<br/>receipt list, review page"]
+    actions["Server Actions<br/>confirm, start upload"]
+  end
+
+  subgraph aws["AWS · one CDK stack"]
+    api["AppSync GraphQL<br/>IAM auth, JS resolvers"]
+    sign["λ upload-target<br/>signs a presigned POST"]
+    s3[("S3<br/>uploads/")]
+    s3events["EventBridge<br/>default bus"]
+    extract["λ extract"]
+    guardrail{{"Bedrock Guardrail"}}
+    model["Bedrock<br/>Claude Haiku 4.5"]
+    table[("DynamoDB<br/>single table")]
+    relay["λ relay"]
+    bus["EventBridge app bus<br/>ReceiptConfirmed v1, archived"]
+    reminder["λ reminder"]
+    dlq[["SQS dead-letter queues"]]
+  end
+
+  browser --> rsc & actions
+  rsc -- "queries, SigV4" --> api
+  actions -- "confirmDocument, createUpload" --> api
+  api -- "JS resolvers" --> table
+  api -- "createUpload" --> sign
+  browser -- "photo, presigned POST" --> s3
+  s3 -- "Object Created" --> s3events --> extract
+  extract -- "screen image, mask PII" --> guardrail
+  extract -- "forced tool use" --> model
+  extract -- "conditional writes" --> table
+  table -- "stream, confirmed only" --> relay --> bus --> reminder
+  reminder -- "idempotent put" --> table
+  extract & relay & reminder -.-> dlq
 ```
-Next.js (App Router)
-  ├─ Server Components ── read via AppSync (GraphQL) ──► DynamoDB (single table)
-  ├─ Client Component (review form) ─► Server Action ─► AppSync mutation
-  └─ Client Component (upload) ─► Server Action ─► AppSync createUpload ─► Lambda: sign presigned POST
-       └─► browser POSTs the photo straight to S3
-                                                                              │
-S3 ─► EventBridge ─► Lambda: extract ─► Guardrail ─► Bedrock ─► Guardrail ────┘ writes "needs_review"
-DynamoDB Stream (confirmed only) ─► relay ─► EventBridge: ReceiptConfirmed ─► Lambda: reminder (idempotent)
-```
 
-The web app depends on a `DocumentStore` port
-([`apps/web/src/lib/document-store.ts`](apps/web/src/lib/document-store.ts)) with two adapters:
-AppSync ([`appsync-store.ts`](apps/web/src/lib/appsync-store.ts), requests signed with SigV4) and
-in-memory sample data. Setting `APPSYNC_URL` selects AppSync. Both adapters enforce the same
+The image never passes through the Next.js server: the server asks AppSync for a presigned
+POST, and the browser sends the photo straight to S3. The web app talks to AWS only through
+AppSync, behind a `DocumentStore` port
+([`apps/web/src/lib/document-store.ts`](apps/web/src/lib/document-store.ts)). Its two adapters
+are AppSync (requests signed with SigV4) and in-memory sample data, and both enforce the same
 rule: a confirmation is saved only if the receipt is still waiting for review.
+
+### One receipt, end to end
+
+```mermaid
+sequenceDiagram
+  actor user as User
+  participant web as Next.js
+  participant api as AppSync
+  participant s3 as S3
+  participant extract as λ extract
+  participant bedrock as Bedrock
+  participant db as DynamoDB
+  participant events as relay → EventBridge → λ reminder
+
+  user->>web: choose a photo (resized to JPEG in the browser, metadata dropped)
+  web->>api: createUpload
+  api-->>web: presigned POST (key, content type and size pinned)
+  user->>s3: POST the photo
+  s3-)extract: Object Created, via EventBridge
+  extract->>db: uploaded → extracting (conditional)
+  extract->>bedrock: ApplyGuardrail on the image
+  extract->>bedrock: Converse with forced tool use
+  extract->>bedrock: ApplyGuardrail on the text (mask personal data)
+  extract->>db: extracting → needs_review (conditional)
+  Note over user,db: about 6 s from pressing Upload to "Needs your review"
+  user->>web: review, correct, confirm
+  web->>api: confirmDocument
+  api->>db: needs_review → confirmed (conditional)
+  db-)events: stream record
+  events->>db: reminder, key derived from the receipt
+  Note over user,events: the reminder is stored 2.4–4 s after confirming
+```
+
+Times were measured against the deployed stack in ap-southeast-1, with a browser upload and the
+smoke scripts. The details are in [ADR 0005](docs/adr/0005-reminders-from-domain-events.md) and
+[ADR 0006](docs/adr/0006-browser-uploads-and-guardrail.md).
+
+## Where to look
+
+| To see | Read |
+|---|---|
+| The domain model: lifecycle union, `Result`, reminder rule, events | [`document.ts`](packages/domain/src/document.ts), [`result.ts`](packages/domain/src/result.ts), [`reminder.ts`](packages/domain/src/reminder.ts), [`events.ts`](packages/domain/src/events.ts) in `packages/domain/src` |
+| Table keys and the access patterns they serve | [`docs/data-model.md`](docs/data-model.md) |
+| A conditional write in an AppSync JS resolver | [`Mutation.confirmDocument.ts`](packages/infra/src/resolvers/Mutation.confirmDocument.ts) |
+| Extraction: state machine, retries, duplicate events | [`process.ts`](packages/functions/src/extract/process.ts) |
+| Calling the model and parsing its output | [`adapters.ts`](packages/functions/src/extract/adapters.ts) |
+| The Guardrail around extraction | [`guardrail.ts`](packages/functions/src/extract/guardrail.ts) (Lambda), [`guardrail.ts`](packages/infra/src/guardrail.ts) (CDK) |
+| Streams → EventBridge relay with partial batch failures | [`relay.ts`](packages/functions/src/relay/relay.ts) |
+| Least-privilege IAM, asserted on the synthesised template | [`stack.test.ts`](packages/infra/test/stack.test.ts) |
+| Server Components, Server Actions, the client/server split | [`page.tsx`](apps/web/src/app/page.tsx), [`ReviewForm.tsx`](apps/web/src/components/ReviewForm.tsx), [`UploadForm.tsx`](apps/web/src/components/UploadForm.tsx) |
+| Browser tests: keyboard paths and axe | [`a11y.spec.ts`](apps/web/e2e/a11y.spec.ts) |
+| Checks against the deployed stack | [`packages/infra/scripts/`](packages/infra/scripts/) |
+| Extraction quality, measured | [`eval/RESULTS.md`](packages/functions/eval/RESULTS.md) |
 
 ## Repository layout
 
 ```
-apps/web          Next.js 16 App Router + Tailwind v4
-packages/domain   Pure TypeScript: zod schemas, document lifecycle, reminder rule, eval scoring
+apps/web            Next.js 16 App Router + Tailwind v4, Playwright browser tests
+packages/domain     Pure TypeScript: zod schemas, document lifecycle, reminder rule, events, eval scoring
 packages/functions  Lambda handlers (upload signing, extraction, stream relay, reminders) and the extraction eval
-packages/infra    AWS CDK app: DynamoDB table, AppSync API, APPSYNC_JS resolvers, extraction and reminder pipelines
+packages/infra      AWS CDK app: DynamoDB, AppSync + JS resolvers, S3, EventBridge, Guardrail, IAM; smoke scripts
 docs/data-model.md  Access patterns and key design for the DynamoDB table
-docs/adr          Architecture Decision Records
+docs/adr            Architecture Decision Records
 ```
 
-### Design notes
+## Design notes
 
 - **Errors are values.** Every boundary returns `Result<T, E>` where `E` is a discriminated union
   (`packages/domain/src/result.ts`). The UI switches on `error.kind` and the compiler checks that
@@ -96,13 +182,41 @@ docs/adr          Architecture Decision Records
   [docs/data-model.md](docs/data-model.md); lifecycle rules are enforced again at write time with
   DynamoDB condition expressions, so concurrent requests cannot break them
   ([ADR 0002](docs/adr/0002-single-table-dynamodb.md)).
-- **Least privilege by default.** The API accepts only IAM-signed requests, and its DynamoDB role
-  can call exactly the operations the resolvers use
+- **Least privilege by default.** The API accepts only IAM-signed requests. Each role is limited
+  to the actions its code uses, and the stack tests assert the exact lists
   ([ADR 0003](docs/adr/0003-appsync-js-resolvers-and-iam-auth.md)).
+
+## Decisions
+
+| ADR | Decision |
+|---|---|
+| [0001](docs/adr/0001-monorepo-and-pure-domain-package.md) | Monorepo with a pure domain package shared by every deployable |
+| [0002](docs/adr/0002-single-table-dynamodb.md) | One DynamoDB table, keys designed from access patterns |
+| [0003](docs/adr/0003-appsync-js-resolvers-and-iam-auth.md) | AppSync with JavaScript resolvers, IAM authorization |
+| [0004](docs/adr/0004-event-driven-extraction-with-bedrock.md) | Event-driven receipt extraction with Bedrock |
+| [0005](docs/adr/0005-reminders-from-domain-events.md) | Reminders from domain events (DynamoDB Streams → EventBridge) |
+| [0006](docs/adr/0006-browser-uploads-and-guardrail.md) | Browser uploads with presigned POST, and a Bedrock Guardrail around extraction |
+
+## Known limits
+
+These are deliberate scope cuts for a portfolio slice:
+
+- **No sign-in yet.** Every request acts as one demo user (`DEMO_USER_ID`). The API already takes
+  the user id as an argument and every key is scoped to it, so adding Cognito changes who supplies
+  the id, not the data model.
+- **The eval is small.** Six clean, synthetic receipts make a regression check for the prompt and
+  schema, not a measure of accuracy on real photos. The review step exists because the model will
+  be wrong sometimes.
+- **The Guardrail's image filters are in preview** in ap-southeast-1 and cover four categories.
+  Thai phone numbers and national ID numbers need custom regexes. ADR 0006 lists what the
+  Guardrail does not do.
+- **One region, one environment, no alarms.** There is no staging stack, and nothing alerts when
+  a message lands in a dead-letter queue. After each deploy I checked the queues by hand.
 
 ## Getting started
 
-Requires Node 24 and pnpm (via Corepack).
+Requires Node 24 and pnpm (via Corepack). No AWS account is needed for this part: the web app
+uses in-memory sample data.
 
 ```bash
 corepack enable pnpm
@@ -115,6 +229,7 @@ pnpm e2e            # production build + Playwright: keyboard paths and axe (as 
 
 To run the web app against the deployed API, put the stack's `GraphqlUrl` output in
 `apps/web/.env.local` (see [`.env.example`](apps/web/.env.example)) and sign in with `aws login`.
+Uploading needs the deployed stack; with in-memory data the upload form says so.
 
 ### Infrastructure (`packages/infra`)
 
@@ -130,16 +245,36 @@ pnpm --filter @jodmubmib/functions eval       # score extraction on the syntheti
 pnpm --filter @jodmubmib/infra destroy        # remove everything again
 ```
 
-Everything is on-demand or free-tier sized; an idle deployment costs close to nothing.
+The account needs access to Claude Haiku 4.5 on Bedrock before the first upload. Everything is
+on-demand or free-tier sized; an idle deployment costs close to nothing.
 
 ## Quality gates
 
-CI (`.github/workflows/ci.yml`) runs on every pull request: ESLint (typescript-eslint strict, plus
-the AppSync plugin for resolver code), `tsc` with `strict`, `noUncheckedIndexedAccess` and
-`exactOptionalPropertyTypes` (off in `packages/infra` only, because `aws-cdk-lib`'s types do not
-support it), Vitest with coverage thresholds (90% lines on the domain, functions and infra
-packages), a production build, and `cdk synth` with CDK assertion tests on the template.
+CI (`.github/workflows/ci.yml`) runs on every pull request and every push to `main`:
+
+- ESLint: typescript-eslint strict, plus the AppSync plugin for resolver code.
+- `tsc` with `strict`, `noUncheckedIndexedAccess` and `exactOptionalPropertyTypes`. The last one
+  is off in `packages/infra` only, because `aws-cdk-lib`'s types do not support it.
+- Vitest with coverage thresholds: 90% lines on the domain, functions and infra packages.
+- A production build, and `cdk synth` with CDK assertion tests on the template.
+- Playwright against the production build: keyboard paths, and axe in light and dark mode.
+
 Commits follow [Conventional Commits](https://www.conventionalcommits.org/).
+
+## How it was built
+
+| Step | Scope | State |
+|---|---|---|
+| 1 | Monorepo, typed domain model, unit tests, CI gates, web UI on an in-memory store | ✅ done |
+| 2 | Single-table DynamoDB design + AppSync GraphQL API with JS resolvers, provisioned with CDK; web app reads and confirms through AppSync | ✅ done |
+| 3a | S3 upload → EventBridge → Lambda → Bedrock extraction (forced tool use, zod-validated), idempotent under duplicate events, with an eval | ✅ done |
+| 3b | DynamoDB Streams → relay → EventBridge `ReceiptConfirmed` → idempotent reminder creation; web reads the stored reminder | ✅ done |
+| 3c | Upload from the web app (presigned POST), Bedrock Guardrail around extraction | ✅ done |
+| 4a | Accessibility checks in CI: keyboard paths and axe (WCAG 2.2 AA) in Playwright, light and dark | ✅ done |
+| 4b | Architecture diagrams, README for a first-time reader | ✅ done |
+| 4c | ADR: where AI coding tools helped and where they misled | planned |
+
+Each step was deployed and checked against the live stack before the next one started.
 
 ## Background
 
