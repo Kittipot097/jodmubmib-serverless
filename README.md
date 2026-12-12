@@ -117,7 +117,7 @@ smoke scripts. The details are in [ADR 0005](docs/adr/0005-reminders-from-domain
 | Table keys and the access patterns they serve | [`docs/data-model.md`](docs/data-model.md) |
 | A conditional write in an AppSync JS resolver | [`Mutation.confirmDocument.ts`](packages/infra/src/resolvers/Mutation.confirmDocument.ts) |
 | Extraction: state machine, retries, duplicate events | [`process.ts`](packages/functions/src/extract/process.ts) |
-| Calling the model and parsing its output | [`adapters.ts`](packages/functions/src/extract/adapters.ts) |
+| Calling the model and parsing its output | [`bedrock.ts`](packages/functions/src/extract/bedrock.ts) |
 | The Guardrail around extraction | [`guardrail.ts`](packages/functions/src/extract/guardrail.ts) (Lambda), [`guardrail.ts`](packages/infra/src/guardrail.ts) (CDK) |
 | Streams → EventBridge relay with partial batch failures | [`relay.ts`](packages/functions/src/relay/relay.ts) |
 | Least-privilege IAM, asserted on the synthesised template | [`stack.test.ts`](packages/infra/test/stack.test.ts) |
@@ -196,6 +196,7 @@ docs/adr            Architecture Decision Records
 | [0004](docs/adr/0004-event-driven-extraction-with-bedrock.md) | Event-driven receipt extraction with Bedrock |
 | [0005](docs/adr/0005-reminders-from-domain-events.md) | Reminders from domain events (DynamoDB Streams → EventBridge) |
 | [0006](docs/adr/0006-browser-uploads-and-guardrail.md) | Browser uploads with presigned POST, and a Bedrock Guardrail around extraction |
+| [0007](docs/adr/0007-working-with-ai-coding-tools.md) | Working with AI coding tools: where they helped, where they misled, and the rules that came out of it |
 
 ## Known limits
 
@@ -272,7 +273,7 @@ Commits follow [Conventional Commits](https://www.conventionalcommits.org/).
 | 3c | Upload from the web app (presigned POST), Bedrock Guardrail around extraction | ✅ done |
 | 4a | Accessibility checks in CI: keyboard paths and axe (WCAG 2.2 AA) in Playwright, light and dark | ✅ done |
 | 4b | Architecture diagrams, README for a first-time reader | ✅ done |
-| 4c | ADR: where AI coding tools helped and where they misled | planned |
+| 4c | ADR: where AI coding tools helped and where they misled | ✅ done |
 
 Each step was deployed and checked against the live stack before the next one started.
 
@@ -287,4 +288,5 @@ which compares extraction providers on precision / recall / F1. The scoring code
 
 I use Claude Code for much of the implementation. Each change is small enough to review line by
 line, tests are written to pin behaviour rather than to raise coverage, and CI is the gate.
-Where an AI suggestion was rejected for a design reason, the ADR for that decision says so.
+[ADR 0007](docs/adr/0007-working-with-ai-coding-tools.md) lists the fourteen places where the
+tool's output was wrong, what caught each one, and the working rules that came out of it.
