@@ -16,7 +16,7 @@ rules that came out of it, so a reader can judge how much to trust code written 
 
 ## Decision
 
-Six rules, each one learned from an incident in the tables below:
+Seven rules, each one learned from an incident in the tables below:
 
 1. **Small steps, each reviewed and deployed before the next.** Every step in the README's
    build table was a few commits I could read line by line. Each one was deployed and checked
@@ -33,6 +33,8 @@ Six rules, each one learned from an incident in the tables below:
    I asked it to change.
 6. **Read the service documentation before designing around a managed feature.** What a
    feature appears to do and what it does can differ.
+7. **Test the documentation by following it.** Setup instructions are code that nobody runs
+   until someone new does: deploy from an empty account with nothing but the README.
 
 ## Where the tool misled, and what caught it
 
@@ -52,9 +54,13 @@ Six rules, each one learned from an incident in the tables below:
 | Broke text contrast on purpose to prove the axe check works, with `sed` syntax that only GNU sed accepts. On macOS the file was not changed, and the check "passed". | Reading the file back. | `perl -pi` instead; the check then failed on three elements, as it should. |
 | Raised Vitest's `testTimeout` for the stack-synthesis tests but not `hookTimeout`, which is where synthesis runs. | CI turned red on a README-only commit. The step had taken 6.9 s, then 9.1 s, then went over the 10 s default. | `hookTimeout: 60_000`, with the reason in the config. |
 | Drafted README claims that the smoke scripts check the dead-letter queues, and that the model call lives in `adapters.ts`. | Searching the scripts and opening the file. A link checker had passed, because it only checked that the file exists. | The DLQ check is listed as a known limit; the link points at `bedrock.ts`. |
+| Wrote the README's deploy command as `pnpm --filter @jodmubmib/infra deploy`. | Destroying the stack and deploying again with only the README: `pnpm deploy` is a built-in pnpm command, so the script never ran. | `run deploy`, plus the steps the README had left out (sign-in, bootstrap, the IAM confirmation, log groups that outlive `destroy`). |
+| Read the `webOrigins` context with a cast to `string[]`. From the command line CDK passes context as a string, and synthesis failed. | Synthesising with `-c webOrigins=…` before putting that option in the README. | The stack parses a JSON array, a JSON string or a comma-separated list, and rejects anything that is not a bare origin, with tests. |
+| Assumed S3 always answers an oversized POST with 400. It sometimes closes the connection while the body is still being sent. | `upload-smoke` on the freshly deployed stack crashed with `ECONNRESET`. | Either answer counts as a refusal, and the "nothing stored" check now looks in S3 as well as in the table. |
 
-Five of these fourteen showed up only against the deployed stack, and one only in AppSync's
-runtime. None of the six would have been caught by the unit tests alone.
+Six of these seventeen showed up only against the deployed stack, one only in AppSync's
+runtime, and one only when deploying from scratch with nothing but the README. None of these
+eight would have been caught by the unit tests alone.
 
 ## Where the tool helped
 

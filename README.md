@@ -228,26 +228,59 @@ pnpm e2e            # production build + Playwright: keyboard paths and axe (as 
                     # first time: pnpm --filter @jodmubmib/web exec playwright install chromium
 ```
 
-To run the web app against the deployed API, put the stack's `GraphqlUrl` output in
-`apps/web/.env.local` (see [`.env.example`](apps/web/.env.example)) and sign in with `aws login`.
 Uploading needs the deployed stack; with in-memory data the upload form says so.
 
-### Infrastructure (`packages/infra`)
+### Deploy to your AWS account
+
+Before you start:
+
+- Sign in with credentials that can deploy CloudFormation stacks, for example `aws login`. Use
+  an IAM user or role, not the root user.
+- Enable access to Claude Haiku 4.5 on Bedrock in ap-southeast-1. Without it, uploads end up as
+  `failed`.
+
+Then deploy and check the live stack:
 
 ```bash
-pnpm --filter @jodmubmib/infra synth          # synthesise the CloudFormation template (no AWS access)
-pnpm --filter @jodmubmib/infra test:evaluate  # run resolvers in AppSync's runtime (needs AWS credentials)
-pnpm --filter @jodmubmib/infra deploy         # deploy to ap-southeast-1 (after `cdk bootstrap`)
+# once per account and region: the bucket and roles CDK deploys with
+pnpm --filter @jodmubmib/infra exec cdk bootstrap
+
+# `run` is required: `pnpm deploy` is a built-in pnpm command, not this script.
+# CDK lists the IAM changes and asks you to confirm them.
+pnpm --filter @jodmubmib/infra run deploy
+
 pnpm --filter @jodmubmib/infra smoke          # seed demo data and exercise every access pattern via AppSync
 pnpm --filter @jodmubmib/infra extract-smoke  # upload test images and check extraction, duplicates, failures
 pnpm --filter @jodmubmib/infra reminder-smoke # confirm a receipt, watch the reminder arrive, replay the event
 pnpm --filter @jodmubmib/infra upload-smoke   # upload like the browser, test the signed policy, CORS and the Guardrail
+pnpm --filter @jodmubmib/infra test:evaluate  # run the resolvers in AppSync's own runtime
 pnpm --filter @jodmubmib/functions eval       # score extraction on the synthetic receipts (calls Bedrock)
-pnpm --filter @jodmubmib/infra destroy        # remove everything again
 ```
 
-The account needs access to Claude Haiku 4.5 on Bedrock before the first upload. Everything is
-on-demand or free-tier sized; an idle deployment costs close to nothing.
+To use the deployed API from the web app, copy the stack's `GraphqlUrl` output into
+`apps/web/.env.local` (see [`.env.example`](apps/web/.env.example)) and run `pnpm dev`. Requests
+are signed with your AWS credentials. Every fresh deploy gets a new URL, so update it after one.
+
+The bucket accepts browser uploads from `http://localhost:3000` only. To serve the web app from
+another address, deploy with `-c webOrigins='["https://your.domain"]'`.
+
+Everything is on-demand or free-tier sized; an idle deployment costs close to nothing. To remove
+it:
+
+```bash
+pnpm --filter @jodmubmib/infra destroy        # asks to confirm; add --force (no `--`) in scripts
+```
+
+Destroy deletes the table, the bucket with its objects, the queues, the Guardrail and the
+function logs. It leaves the log groups of AppSync and of CDK's own helper functions: two of
+those never expire. Delete them by hand if you want the account clean:
+
+```bash
+aws logs describe-log-groups --region ap-southeast-1 --log-group-name-prefix /aws/lambda/JodMubMib- --query 'logGroups[].logGroupName'
+aws logs describe-log-groups --region ap-southeast-1 --log-group-name-prefix /aws/appsync/apis/ --query 'logGroups[].logGroupName'
+```
+
+`pnpm --filter @jodmubmib/infra synth` builds the CloudFormation template without AWS access.
 
 ## Quality gates
 
@@ -276,6 +309,8 @@ Commits follow [Conventional Commits](https://www.conventionalcommits.org/).
 | 4c | ADR: where AI coding tools helped and where they misled | ✅ done |
 
 Each step was deployed and checked against the live stack before the next one started.
+On 2026-12-14 the stack was destroyed and deployed again by following this README alone; what
+that run found is in [ADR 0007](docs/adr/0007-working-with-ai-coding-tools.md).
 
 ## Background
 
@@ -288,5 +323,5 @@ which compares extraction providers on precision / recall / F1. The scoring code
 
 I use Claude Code for much of the implementation. Each change is small enough to review line by
 line, tests are written to pin behaviour rather than to raise coverage, and CI is the gate.
-[ADR 0007](docs/adr/0007-working-with-ai-coding-tools.md) lists the fourteen places where the
+[ADR 0007](docs/adr/0007-working-with-ai-coding-tools.md) lists the seventeen places where the
 tool's output was wrong, what caught each one, and the working rules that came out of it.
