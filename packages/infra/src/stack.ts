@@ -24,6 +24,27 @@ const RESOLVERS = [
   { typeName: "Mutation", fieldName: "confirmDocument", actions: ["dynamodb:UpdateItem"] },
 ] as const;
 
+/** The web app's address in local development, allowed when no `webOrigins` context is set. */
+export const DEFAULT_WEB_ORIGINS = ["http://localhost:3000"];
+
+/**
+ * The origins allowed to POST uploads from a browser, from the `webOrigins` context. In cdk.json
+ * the value is a JSON array; from the command line (`-c webOrigins=...`) CDK passes a string, so
+ * a JSON array string and a comma-separated list are accepted too.
+ */
+export function webOriginsFrom(value: unknown): string[] {
+  if (value === undefined) return DEFAULT_WEB_ORIGINS;
+  const list: unknown = typeof value === "string" && value.trim().startsWith("[") ? JSON.parse(value) : value;
+  const origins = typeof list === "string" ? list.split(",").map((o) => o.trim()) : list;
+  if (!Array.isArray(origins) || origins.length === 0) throw new Error(`webOrigins: expected a list of origins, got ${JSON.stringify(value)}`);
+  for (const origin of origins) {
+    if (typeof origin !== "string" || !/^https?:\/\/[^/\s]+$/.test(origin)) {
+      throw new Error(`webOrigins: ${JSON.stringify(origin)} is not an origin like https://example.com (no path or trailing slash)`);
+    }
+  }
+  return origins as string[];
+}
+
 export class JodMubMibStack extends Stack {
   readonly table: dynamodb.TableV2;
   readonly api: appsync.GraphqlApi;
@@ -93,7 +114,7 @@ export class JodMubMibStack extends Stack {
 
     this.extraction = new ExtractionPipeline(this, "Extraction", {
       table: this.table,
-      webOrigins: (this.node.tryGetContext("webOrigins") as string[] | undefined) ?? ["http://localhost:3000"],
+      webOrigins: webOriginsFrom(this.node.tryGetContext("webOrigins")),
     });
 
     // Mutation.createUpload signs an S3 upload policy, which needs SigV4 and therefore a Lambda:

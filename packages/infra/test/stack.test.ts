@@ -4,7 +4,7 @@ import { App } from "aws-cdk-lib";
 import { Match, Template } from "aws-cdk-lib/assertions";
 import { beforeAll, describe, expect, it } from "vitest";
 import { THAI_REGEXES } from "../src/guardrail";
-import { JodMubMibStack } from "../src/stack";
+import { JodMubMibStack, webOriginsFrom } from "../src/stack";
 
 let template: Template;
 
@@ -287,5 +287,24 @@ describe("reminder pipeline", () => {
       "sqs:SendMessage",
     ]);
     expect(actionsOf("TABLE_NAME")).toEqual(["dynamodb:PutItem", "sqs:SendMessage"]);
+  });
+});
+
+describe("webOrigins context", () => {
+  it("defaults to the local web app", () => {
+    expect(webOriginsFrom(undefined)).toEqual(["http://localhost:3000"]);
+  });
+
+  it("accepts an array from cdk.json and a JSON or comma-separated string from -c", () => {
+    expect(webOriginsFrom(["https://a.example"])).toEqual(["https://a.example"]);
+    expect(webOriginsFrom('["https://a.example","http://localhost:3000"]')).toEqual(["https://a.example", "http://localhost:3000"]);
+    expect(webOriginsFrom("https://a.example, http://localhost:3000")).toEqual(["https://a.example", "http://localhost:3000"]);
+  });
+
+  it("rejects values that are not bare origins", () => {
+    expect(() => webOriginsFrom([])).toThrow(/list of origins/);
+    expect(() => webOriginsFrom("https://a.example/")).toThrow(/not an origin/);
+    expect(() => webOriginsFrom("a.example")).toThrow(/not an origin/);
+    expect(() => webOriginsFrom(42)).toThrow(/list of origins/);
   });
 });

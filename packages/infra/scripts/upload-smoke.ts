@@ -10,7 +10,7 @@ import path from "node:path";
 import { ApplyGuardrailCommand, BedrockRuntimeClient } from "@aws-sdk/client-bedrock-runtime";
 import { CloudWatchLogsClient, FilterLogEventsCommand } from "@aws-sdk/client-cloudwatch-logs";
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
-import { DeleteObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { DeleteObjectCommand, HeadObjectCommand, NotFound, S3Client } from "@aws-sdk/client-s3";
 import { DeleteCommand, DynamoDBDocumentClient, GetCommand } from "@aws-sdk/lib-dynamodb";
 import type { ReceiptDocument } from "@jodmubmib/domain";
 import { documentSk, userPk } from "@jodmubmib/domain/table";
@@ -45,13 +45,23 @@ async function createUpload(userId: string, imageType: "JPEG" | "PNG") {
   return graphql<{ createUpload: Target }>(GraphqlUrl, CREATE_UPLOAD, { userId, imageType });
 }
 
-/** POST like a browser would: signed fields first, file last, with the web app's Origin. */
+/**
+ * POST like a browser would: signed fields first, file last, with the web app's Origin.
+ * `reset` is set when S3 closed the connection instead of answering. It does that sometimes for
+ * a body it has already refused, while the client is still sending it.
+ */
 async function post(target: Target, body: Uint8Array, contentType: string, overrides: Record<string, string> = {}) {
   const form = new FormData();
   for (const { name, value } of target.fields) form.append(name, overrides[name] ?? value);
   form.append("file", new Blob([body], { type: contentType }), "receipt");
-  const res = await fetch(target.url, { method: "POST", body: form, headers: { origin: WEB_ORIGIN } });
-  return { status: res.status, text: await res.text(), allowOrigin: res.headers.get("access-control-allow-origin") };
+  try {
+    const res = await fetch(target.url, { method: "POST", body: form, headers: { origin: WEB_ORIGIN } });
+    return { status: res.status, text: await res.text(), allowOrigin: res.headers.get("access-control-allow-origin"), reset: false };
+  } catch (error) {
+    const code = (error as { cause?: { code?: string } }).cause?.code;
+    if (code !== "ECONNRESET" && code !== "EPIPE") throw error;
+    return { status: 0, text: code, allowOrigin: null, reset: true };
+  }
 }
 
 async function preflight(origin: string) {
@@ -60,6 +70,17 @@ async function preflight(origin: string) {
     headers: { origin, "access-control-request-method": "POST" },
   });
   return { status: res.status, allowOrigin: res.headers.get("access-control-allow-origin") };
+}
+
+/** Whether S3 holds an object at this key. */
+async function stored(key: string): Promise<boolean> {
+  try {
+    await s3.send(new HeadObjectCommand({ Bucket: UploadsBucketName, Key: key }));
+    return true;
+  } catch (error) {
+    if (error instanceof NotFound) return false;
+    throw error;
+  }
 }
 
 async function getDoc(id: string): Promise<ReceiptDocument | undefined> {
@@ -117,12 +138,20 @@ try {
   if (!other) throw new Error("no second upload target");
   const otherKey = uploadKey(USER, other.documentId, "jpeg");
   const tooLarge = await post(other, new Uint8Array(MAX_IMAGE_BYTES + 1), "image/jpeg");
-  check("an image over 3.75 MB is refused", tooLarge.status === 400 && tooLarge.text.includes("EntityTooLarge"), `HTTP ${tooLarge.status}`);
+  // Refused either way; "nothing was stored" below confirms it.
+  check(
+    "an image over 3.75 MB is refused",
+    (tooLarge.status === 400 && tooLarge.text.includes("EntityTooLarge")) || tooLarge.reset,
+    tooLarge.reset ? `connection closed by S3 (${tooLarge.text})` : `HTTP ${tooLarge.status}`,
+  );
   const elsewhere = await post(other, image, "image/jpeg", { key: uploadKey("user_demo", other.documentId, "jpeg") });
   check("a key the server did not sign is refused", elsewhere.status === 403, `HTTP ${elsewhere.status}`);
   const wrongType = await post(other, image, "image/png", { "Content-Type": "image/png" });
   check("a content type the server did not sign is refused", wrongType.status === 403, `HTTP ${wrongType.status}`);
-  check("nothing was stored by the refused uploads", (await getDoc(other.documentId)) === undefined);
+  check(
+    "nothing was stored by the refused uploads",
+    !(await stored(otherKey)) && !(await stored(uploadKey("user_demo", other.documentId, "jpeg"))) && (await getDoc(other.documentId)) === undefined,
+  );
   created.push({ id: other.documentId, key: otherKey });
 
   const badUser = await createUpload("../user_demo", "JPEG");
