@@ -1,0 +1,13 @@
+{
+  "name": "jodmubmib-web",
+  "deploy": {
+    // The app lives in a pnpm workspace; `local init` guesses npm here, which cannot resolve workspace:*.
+    "install": "pnpm install --frozen-lockfile",
+    "build": "pnpm exec adapter-nextjs",
+    "output_directory": ".amplify"
+  },
+  "env": {
+    "production": {},
+    "preview": {}
+  }
+}
