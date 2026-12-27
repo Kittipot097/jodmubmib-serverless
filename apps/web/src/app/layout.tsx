@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
+import { SignOutButton } from "@/components/SignOutButton";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -18,10 +19,11 @@ export default function RootLayout({ children }: { children: ReactNode }) {
           Skip to main content
         </a>
         <header className="border-b border-[var(--border)]">
-          <div className="mx-auto max-w-3xl px-4 py-4">
+          <div className="mx-auto flex max-w-3xl items-center justify-between px-4 py-4">
             <a href="/" className="text-lg font-semibold">
               JodMubMib
             </a>
+            <SignOutButton />
           </div>
         </header>
         <main id="main" className="mx-auto max-w-3xl px-4 py-8">

@@ -74,12 +74,11 @@ function messageFor(field: keyof ReviewInput): string {
 
 export async function confirmReview(
   store: DocumentStore,
-  userId: string,
   documentId: string,
   input: ReviewInput,
   now: Date,
 ): Promise<Result<ConfirmedDocument, ReviewError>> {
-  const doc = await store.get(userId, documentId);
+  const doc = await store.get(documentId);
   if (!doc) return err({ kind: "not_found" });
   if (doc.status !== "needs_review") {
     return err({ kind: "invalid_transition", from: doc.status, to: "confirmed" });

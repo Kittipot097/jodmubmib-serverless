@@ -21,9 +21,13 @@ export type Presign = (request: PresignRequest) => Promise<{ url: string; fields
 
 export type TargetDeps = { presign: Presign; now: () => Date; randomBytes: (n: number) => Uint8Array };
 
-/** The arguments of Mutation.createUpload, as AppSync passes them to a direct Lambda resolver. */
+/**
+ * What AppSync passes to a direct Lambda resolver for Mutation.createUpload. `identity` is the
+ * token AppSync has verified; the user id comes from there, not from the arguments (ADR 0008).
+ */
 const CreateUploadEvent = z.object({
-  arguments: z.object({ userId: KeyIdSchema, imageType: z.enum(["JPEG", "PNG"]) }),
+  identity: z.object({ sub: KeyIdSchema }),
+  arguments: z.object({ imageType: z.enum(["JPEG", "PNG"]) }),
 });
 
 const FORMATS: Record<"JPEG" | "PNG", ImageFormat> = { JPEG: "jpeg", PNG: "png" };
@@ -41,7 +45,8 @@ export class BadRequestError extends Error {
 export async function createUploadTarget(event: unknown, deps: TargetDeps): Promise<UploadTarget> {
   const parsed = CreateUploadEvent.safeParse(event);
   if (!parsed.success) throw new BadRequestError(parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "));
-  const { userId, imageType } = parsed.data.arguments;
+  const userId = parsed.data.identity.sub;
+  const { imageType } = parsed.data.arguments;
   const format = FORMATS[imageType];
 
   const now = deps.now();

@@ -1,7 +1,7 @@
 // End-to-end check of browser uploads and the Guardrail against the deployed stack:
 // createUpload (AppSync → Lambda) → presigned POST to S3 → extraction → needs_review, plus the
 // limits the signed policy and the bucket's CORS rule enforce, and the Guardrail's masking.
-// Uses its own user id and deletes what it creates.
+// Runs as a temporary user and deletes what it creates.
 //
 //   pnpm --filter @jodmubmib/infra upload-smoke
 import { readFile } from "node:fs/promises";
@@ -17,10 +17,11 @@ import { documentSk, userPk } from "@jodmubmib/domain/table";
 import { EVAL_RECEIPTS } from "@jodmubmib/functions/eval-receipts";
 import { MAX_IMAGE_BYTES, uploadKey } from "@jodmubmib/functions/upload";
 import { graphql, REGION, stackOutputs } from "./aws";
+import { withTestUsers, type TestUser } from "./test-user";
 
-const USER = "user_smoke";
+const outputs = await stackOutputs();
 const WEB_ORIGIN = "http://localhost:3000";
-const { GraphqlUrl, TableName, UploadsBucketName, GuardrailId, GuardrailVersion, ExtractLogGroupName } = await stackOutputs();
+const { GraphqlUrl, TableName, UploadsBucketName, GuardrailId, GuardrailVersion, ExtractLogGroupName } = outputs;
 const s3 = new S3Client({ region: REGION });
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({ region: REGION }));
 const bedrock = new BedrockRuntimeClient({ region: REGION });
@@ -37,12 +38,12 @@ function check(name: string, pass: boolean, detail = ""): void {
 type Target = { documentId: string; url: string; fields: { name: string; value: string }[]; expiresAt: string };
 
 const CREATE_UPLOAD = /* GraphQL */ `
-  mutation ($userId: ID!, $imageType: ImageType!) {
-    createUpload(userId: $userId, imageType: $imageType) { documentId url fields { name value } expiresAt }
+  mutation ($imageType: ImageType!) {
+    createUpload(imageType: $imageType) { documentId url fields { name value } expiresAt }
   }`;
 
-async function createUpload(userId: string, imageType: "JPEG" | "PNG") {
-  return graphql<{ createUpload: Target }>(GraphqlUrl, CREATE_UPLOAD, { userId, imageType });
+async function createUpload(accessToken: string | null, imageType: "JPEG" | "PNG") {
+  return graphql<{ createUpload: Target }>(GraphqlUrl, accessToken, CREATE_UPLOAD, { imageType });
 }
 
 /**
@@ -83,15 +84,15 @@ async function stored(key: string): Promise<boolean> {
   }
 }
 
-async function getDoc(id: string): Promise<ReceiptDocument | undefined> {
-  const { Item } = await ddb.send(new GetCommand({ TableName, Key: { PK: userPk(USER), SK: documentSk(id) }, ConsistentRead: true }));
+async function getDoc(user: TestUser, id: string): Promise<ReceiptDocument | undefined> {
+  const { Item } = await ddb.send(new GetCommand({ TableName, Key: { PK: userPk(user.id), SK: documentSk(id) }, ConsistentRead: true }));
   return Item as ReceiptDocument | undefined;
 }
 
-async function settled(id: string, timeoutMs = 90_000): Promise<{ doc: ReceiptDocument | undefined; ms: number }> {
+async function settled(user: TestUser, id: string, timeoutMs = 90_000): Promise<{ doc: ReceiptDocument | undefined; ms: number }> {
   const start = Date.now();
   for (;;) {
-    const doc = await getDoc(id);
+    const doc = await getDoc(user, id);
     if ((doc && doc.status !== "uploaded" && doc.status !== "extracting") || Date.now() - start > timeoutMs) return { doc, ms: Date.now() - start };
     await sleep(1_000);
   }
@@ -107,100 +108,102 @@ async function loggedOutcome(id: string, since: number): Promise<Record<string, 
 
 const created: { id: string; key: string }[] = [];
 const started = Date.now();
-try {
-  // 1. The browser path: ask for a target, POST the image, the receipt gets read.
-  const receipt = EVAL_RECEIPTS[0];
-  if (!receipt) throw new Error("no eval receipts");
-  const image = new Uint8Array(await readFile(path.join(imagesDir, `${receipt.id}.png`)));
-  const { body } = await createUpload(USER, "PNG");
-  const target = body.data?.createUpload;
-  check("createUpload returns a presigned POST", !!target && target.url.startsWith("https://"), body.errors?.[0]?.message ?? "");
-  if (!target) throw new Error("no upload target");
-  created.push({ id: target.documentId, key: uploadKey(USER, target.documentId, "png") });
-  check(
-    "the target's key is the user's own prefix and the server-chosen id",
-    target.fields.some((f) => f.name === "key" && f.value === uploadKey(USER, target.documentId, "png")),
-  );
+await withTestUsers(outputs, 1, async (user) => {
+  try {
+    // 1. The browser path: ask for a target, POST the image, the receipt gets read.
+    const receipt = EVAL_RECEIPTS[0];
+    if (!receipt) throw new Error("no eval receipts");
+    const image = new Uint8Array(await readFile(path.join(imagesDir, `${receipt.id}.png`)));
+    const { body } = await createUpload(user.accessToken, "PNG");
+    const target = body.data?.createUpload;
+    check("createUpload returns a presigned POST", !!target && target.url.startsWith("https://"), body.errors?.[0]?.message ?? "");
+    if (!target) throw new Error("no upload target");
+    created.push({ id: target.documentId, key: uploadKey(user.id, target.documentId, "png") });
+    check(
+      "the target's key is the user's own prefix and the server-chosen id",
+      target.fields.some((f) => f.name === "key" && f.value === uploadKey(user.id, target.documentId, "png")),
+    );
 
-  const uploaded = await post(target, image, "image/png");
-  check("S3 accepts the POST and answers the web origin (CORS)", uploaded.status === 204 && uploaded.allowOrigin === WEB_ORIGIN, `HTTP ${uploaded.status}, allow-origin ${uploaded.allowOrigin}`);
-  const { doc, ms } = await settled(target.documentId);
-  check("uploaded receipt → needs_review", doc?.status === "needs_review", `${doc?.status ?? "missing"} after ${ms} ms${doc?.status === "failed" ? `: ${doc.reason}` : ""}`);
-  let outcome: Record<string, unknown> | undefined;
-  for (let i = 0; i < 10 && !outcome; i++) {
-    outcome = await loggedOutcome(target.documentId, started);
-    if (!outcome) await sleep(2_000);
+    const uploaded = await post(target, image, "image/png");
+    check("S3 accepts the POST and answers the web origin (CORS)", uploaded.status === 204 && uploaded.allowOrigin === WEB_ORIGIN, `HTTP ${uploaded.status}, allow-origin ${uploaded.allowOrigin}`);
+    const { doc, ms } = await settled(user, target.documentId);
+    check("uploaded receipt → needs_review", doc?.status === "needs_review", `${doc?.status ?? "missing"} after ${ms} ms${doc?.status === "failed" ? `: ${doc.reason}` : ""}`);
+    let outcome: Record<string, unknown> | undefined;
+    for (let i = 0; i < 10 && !outcome; i++) {
+      outcome = await loggedOutcome(target.documentId, started);
+      if (!outcome) await sleep(2_000);
+    }
+    check("the extraction passed the Guardrail (image screened, text checked)", outcome?.kind === "needs_review" && Array.isArray(outcome.masked), JSON.stringify(outcome));
+
+    // 2. The signed policy: S3 refuses anything the server did not sign for.
+    const other = (await createUpload(user.accessToken, "JPEG")).body.data?.createUpload;
+    if (!other) throw new Error("no second upload target");
+    const otherKey = uploadKey(user.id, other.documentId, "jpeg");
+    const tooLarge = await post(other, new Uint8Array(MAX_IMAGE_BYTES + 1), "image/jpeg");
+    // Refused either way; "nothing was stored" below confirms it.
+    check(
+      "an image over 3.75 MB is refused",
+      (tooLarge.status === 400 && tooLarge.text.includes("EntityTooLarge")) || tooLarge.reset,
+      tooLarge.reset ? `connection closed by S3 (${tooLarge.text})` : `HTTP ${tooLarge.status}`,
+    );
+    const elsewhere = await post(other, image, "image/jpeg", { key: uploadKey("user_demo", other.documentId, "jpeg") });
+    check("a key the server did not sign is refused", elsewhere.status === 403, `HTTP ${elsewhere.status}`);
+    const wrongType = await post(other, image, "image/png", { "Content-Type": "image/png" });
+    check("a content type the server did not sign is refused", wrongType.status === 403, `HTTP ${wrongType.status}`);
+    check(
+      "nothing was stored by the refused uploads",
+      !(await stored(otherKey)) && !(await stored(uploadKey("user_demo", other.documentId, "jpeg"))) && (await getDoc(user, other.documentId)) === undefined,
+    );
+    created.push({ id: other.documentId, key: otherKey });
+
+    const anonymous = await createUpload(null, "JPEG");
+    check("createUpload without a token is refused", anonymous.status === 401, `HTTP ${anonymous.status}`);
+
+    // 3. CORS: only the web app's origin may POST from a browser.
+    const allowed = await preflight(WEB_ORIGIN);
+    const foreign = await preflight("https://example.com");
+    check("CORS preflight: web origin allowed, others refused", allowed.allowOrigin === WEB_ORIGIN && foreign.status === 403, `allowed ${allowed.status}, foreign ${foreign.status}`);
+
+    // 4. The Guardrail screens the image (image filtering is a preview feature in this Region)...
+    const screened = await bedrock.send(
+      new ApplyGuardrailCommand({
+        guardrailIdentifier: GuardrailId,
+        guardrailVersion: GuardrailVersion,
+        source: "INPUT",
+        content: [{ image: { format: "png", source: { bytes: image } } }],
+      }),
+    );
+    const imageCoverage = screened.guardrailCoverage?.images;
+    check(
+      "Guardrail evaluates the image and lets a receipt through",
+      screened.action === "NONE" && imageCoverage?.guarded === 1 && imageCoverage.total === 1,
+      `action ${screened.action}, images guarded ${imageCoverage?.guarded}/${imageCoverage?.total}`,
+    );
+
+    // ...and masks Thai phone numbers and national IDs and e-mail addresses in text.
+    const text = "อู่ช่างเอก โทร 081-234-5678\nค่าแรง ลูกค้า 1-2345-67890-12-3 somchai@example.com\nน้ำมันเครื่อง 5W-30";
+    const guarded = await bedrock.send(
+      new ApplyGuardrailCommand({ guardrailIdentifier: GuardrailId, guardrailVersion: GuardrailVersion, source: "OUTPUT", content: [{ text: { text } }] }),
+    );
+    const sensitive = guarded.assessments?.[0]?.sensitiveInformationPolicy;
+    const found = [
+      ...(sensitive?.regexes ?? []).map((r) => `${r.name}=${r.match}`),
+      ...(sensitive?.piiEntities ?? []).map((p) => `${p.type}=${p.match}`),
+    ].sort();
+    check(
+      "Guardrail finds the phone number, national ID and e-mail",
+      ["THAI_PHONE=081-234-5678", "THAI_NATIONAL_ID=1-2345-67890-12-3", "EMAIL=somchai@example.com"].every((f) => found.includes(f)),
+      found.join(", "),
+    );
+    check("Guardrail leaves the part name alone", !found.some((f) => f.includes("5W-30")));
+  } finally {
+    for (const { id, key } of created) {
+      await s3.send(new DeleteObjectCommand({ Bucket: UploadsBucketName, Key: key }));
+      await ddb.send(new DeleteCommand({ TableName, Key: { PK: userPk(user.id), SK: documentSk(id) } }));
+    }
+    console.log(`cleaned up ${created.length} test document(s)`);
   }
-  check("the extraction passed the Guardrail (image screened, text checked)", outcome?.kind === "needs_review" && Array.isArray(outcome.masked), JSON.stringify(outcome));
-
-  // 2. The signed policy: S3 refuses anything the server did not sign for.
-  const other = (await createUpload(USER, "JPEG")).body.data?.createUpload;
-  if (!other) throw new Error("no second upload target");
-  const otherKey = uploadKey(USER, other.documentId, "jpeg");
-  const tooLarge = await post(other, new Uint8Array(MAX_IMAGE_BYTES + 1), "image/jpeg");
-  // Refused either way; "nothing was stored" below confirms it.
-  check(
-    "an image over 3.75 MB is refused",
-    (tooLarge.status === 400 && tooLarge.text.includes("EntityTooLarge")) || tooLarge.reset,
-    tooLarge.reset ? `connection closed by S3 (${tooLarge.text})` : `HTTP ${tooLarge.status}`,
-  );
-  const elsewhere = await post(other, image, "image/jpeg", { key: uploadKey("user_demo", other.documentId, "jpeg") });
-  check("a key the server did not sign is refused", elsewhere.status === 403, `HTTP ${elsewhere.status}`);
-  const wrongType = await post(other, image, "image/png", { "Content-Type": "image/png" });
-  check("a content type the server did not sign is refused", wrongType.status === 403, `HTTP ${wrongType.status}`);
-  check(
-    "nothing was stored by the refused uploads",
-    !(await stored(otherKey)) && !(await stored(uploadKey("user_demo", other.documentId, "jpeg"))) && (await getDoc(other.documentId)) === undefined,
-  );
-  created.push({ id: other.documentId, key: otherKey });
-
-  const badUser = await createUpload("../user_demo", "JPEG");
-  check("createUpload rejects a user id outside the key format", !!badUser.body.errors?.length, badUser.body.errors?.[0]?.message ?? "no error");
-
-  // 3. CORS: only the web app's origin may POST from a browser.
-  const allowed = await preflight(WEB_ORIGIN);
-  const foreign = await preflight("https://example.com");
-  check("CORS preflight: web origin allowed, others refused", allowed.allowOrigin === WEB_ORIGIN && foreign.status === 403, `allowed ${allowed.status}, foreign ${foreign.status}`);
-
-  // 4. The Guardrail screens the image (image filtering is a preview feature in this Region)...
-  const screened = await bedrock.send(
-    new ApplyGuardrailCommand({
-      guardrailIdentifier: GuardrailId,
-      guardrailVersion: GuardrailVersion,
-      source: "INPUT",
-      content: [{ image: { format: "png", source: { bytes: image } } }],
-    }),
-  );
-  const imageCoverage = screened.guardrailCoverage?.images;
-  check(
-    "Guardrail evaluates the image and lets a receipt through",
-    screened.action === "NONE" && imageCoverage?.guarded === 1 && imageCoverage.total === 1,
-    `action ${screened.action}, images guarded ${imageCoverage?.guarded}/${imageCoverage?.total}`,
-  );
-
-  // ...and masks Thai phone numbers and national IDs and e-mail addresses in text.
-  const text = "อู่ช่างเอก โทร 081-234-5678\nค่าแรง ลูกค้า 1-2345-67890-12-3 somchai@example.com\nน้ำมันเครื่อง 5W-30";
-  const guarded = await bedrock.send(
-    new ApplyGuardrailCommand({ guardrailIdentifier: GuardrailId, guardrailVersion: GuardrailVersion, source: "OUTPUT", content: [{ text: { text } }] }),
-  );
-  const sensitive = guarded.assessments?.[0]?.sensitiveInformationPolicy;
-  const found = [
-    ...(sensitive?.regexes ?? []).map((r) => `${r.name}=${r.match}`),
-    ...(sensitive?.piiEntities ?? []).map((p) => `${p.type}=${p.match}`),
-  ].sort();
-  check(
-    "Guardrail finds the phone number, national ID and e-mail",
-    ["THAI_PHONE=081-234-5678", "THAI_NATIONAL_ID=1-2345-67890-12-3", "EMAIL=somchai@example.com"].every((f) => found.includes(f)),
-    found.join(", "),
-  );
-  check("Guardrail leaves the part name alone", !found.some((f) => f.includes("5W-30")));
-} finally {
-  for (const { id, key } of created) {
-    await s3.send(new DeleteObjectCommand({ Bucket: UploadsBucketName, Key: key }));
-    await ddb.send(new DeleteCommand({ TableName, Key: { PK: userPk(USER), SK: documentSk(id) } }));
-  }
-  console.log(`cleaned up ${created.length} test document(s)`);
-}
+});
 
 console.log(failures === 0 ? "\nall checks passed" : `\n${failures} check(s) failed`);
 process.exitCode = failures === 0 ? 0 : 1;

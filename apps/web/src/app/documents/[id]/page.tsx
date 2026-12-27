@@ -2,11 +2,13 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ReviewForm } from "@/components/ReviewForm";
 import { StatusBadge } from "@/components/StatusBadge";
-import { DEMO_USER_ID, documentStore } from "@/lib/document-store";
+import { requireUser } from "@/lib/auth/session";
+import { documentStore } from "@/lib/document-store";
 
 export default async function DocumentPage({ params }: PageProps<"/documents/[id]">) {
   const { id } = await params;
-  const doc = await (await documentStore()).get(DEMO_USER_ID, id);
+  const user = await requireUser(`/documents/${id}`);
+  const doc = await (await documentStore(user)).get(id);
   if (!doc) notFound();
 
   return (

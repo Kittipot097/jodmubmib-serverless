@@ -3,19 +3,19 @@ schema {
   mutation: Mutation
 }
 
-# Authorization is AWS_IAM. The API is a backend for the web app's server, which owns the user
-# session and passes the caller's userId; browsers never call it directly. See ADR 0002.
+# Every request carries a Cognito access token, and every field works on the data of the user in
+# that token. There is no userId argument, so one user cannot ask for another's data (ADR 0008).
 type Query {
-  "A user's receipts, newest first (access pattern 1)."
-  documents(userId: ID!, limit: Int, nextToken: String): DocumentConnection!
-  "One receipt, or null if it does not exist for this user (access pattern 2)."
-  document(userId: ID!, id: ID!): ReceiptDocument
+  "The caller's receipts, newest first (access pattern 1)."
+  documents(limit: Int, nextToken: String): DocumentConnection!
+  "One receipt, or null if it does not exist for the caller (access pattern 2)."
+  document(id: ID!): ReceiptDocument
   """
   The reminder with the highest due mileage, or null if no receipt has been confirmed yet
   (access pattern 7). Reminders are created asynchronously after a confirmation (ADR 0005), so
   a confirmation is reflected here within a few seconds, not immediately.
   """
-  nextReminder(userId: ID!): Reminder
+  nextReminder: Reminder
 }
 
 type Mutation {
@@ -23,14 +23,14 @@ type Mutation {
   Confirm a receipt the user has reviewed (access pattern 3). Fails with errorType
   InvalidTransition unless the receipt is currently NeedsReviewDocument.
   """
-  confirmDocument(userId: ID!, id: ID!, data: ConfirmReceiptInput!): ConfirmedDocument!
+  confirmDocument(id: ID!, data: ConfirmReceiptInput!): ConfirmedDocument!
   """
   Start uploading one receipt image (access pattern 4 begins here). Returns an S3 presigned POST
   that is valid for 5 minutes and accepts exactly one image of the given type, up to 3.75 MB.
   The document appears in `documents` once the image has arrived, usually within seconds
   (ADR 0006).
   """
-  createUpload(userId: ID!, imageType: ImageType!): UploadTarget!
+  createUpload(imageType: ImageType!): UploadTarget!
 }
 
 "JPEG and PNG only: the formats the Guardrail image filter can screen."

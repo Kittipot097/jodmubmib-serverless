@@ -2,14 +2,15 @@
 import { util, type Context } from "@aws-appsync/utils";
 import * as ddb from "@aws-appsync/utils/dynamodb";
 import { DOC_PREFIX, userPk, type TableKey } from "@jodmubmib/domain/table";
+import { callerId } from "./caller";
 import { pageSize, toGqlDocument, type DocumentItem } from "./mapping";
 
-type Args = { userId: string; limit?: number | null; nextToken?: string | null };
+type Args = { limit?: number | null; nextToken?: string | null };
 type QueryResult = { items: DocumentItem[]; nextToken?: string | null };
 
 export function request(ctx: Context<Args>) {
   return ddb.query<TableKey>({
-    query: { PK: { eq: userPk(ctx.args.userId) }, SK: { beginsWith: DOC_PREFIX } },
+    query: { PK: { eq: userPk(callerId(ctx)) }, SK: { beginsWith: DOC_PREFIX } },
     scanIndexForward: false,
     limit: pageSize(ctx.args.limit),
     nextToken: ctx.args.nextToken ?? null,

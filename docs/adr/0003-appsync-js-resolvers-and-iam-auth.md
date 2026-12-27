@@ -1,6 +1,6 @@
 # ADR 0003: AppSync with JavaScript resolvers, IAM authorization
 
-- Status: accepted
+- Status: accepted; the authorization part is replaced by [ADR 0008](0008-sign-in-with-cognito.md)
 - Date: 2026-12-07
 
 ## Context

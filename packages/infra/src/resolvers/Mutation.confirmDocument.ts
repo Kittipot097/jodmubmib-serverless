@@ -3,16 +3,17 @@
 import { util, type Context } from "@aws-appsync/utils";
 import * as ddb from "@aws-appsync/utils/dynamodb";
 import { documentSk, userPk } from "@jodmubmib/domain/table";
+import { callerId } from "./caller";
 import { confirmInputProblem, fromConfirmInput, toGqlDocument, type ConfirmReceiptInput, type DocumentItem } from "./mapping";
 
-type Args = { userId: string; id: string; data: ConfirmReceiptInput };
+type Args = { id: string; data: ConfirmReceiptInput };
 
 export function request(ctx: Context<Args>) {
   const problem = confirmInputProblem(ctx.args.data);
   if (problem !== null) util.error(problem, "ValidationError");
 
   return ddb.update({
-    key: { PK: userPk(ctx.args.userId), SK: documentSk(ctx.args.id) },
+    key: { PK: userPk(callerId(ctx)), SK: documentSk(ctx.args.id) },
     update: {
       status: "confirmed",
       // `replace` writes the whole map. A plain object here becomes per-field paths

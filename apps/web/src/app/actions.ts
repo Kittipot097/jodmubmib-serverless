@@ -1,6 +1,7 @@
 "use server";
 
-import { DEMO_USER_ID, documentStore } from "@/lib/document-store";
+import { requireUser } from "@/lib/auth/session";
+import { documentStore } from "@/lib/document-store";
 import type { UploadTarget } from "@/lib/upload";
 
 export type StartUploadResult = { status: "ready"; target: UploadTarget } | { status: "error"; message: string };
@@ -11,8 +12,10 @@ export type StartUploadResult = { status: "ready"; target: UploadTarget } | { st
  * the photo first), so the type is fixed here rather than taken from the client.
  */
 export async function startUpload(): Promise<StartUploadResult> {
+  // Outside the try: a redirect to the sign-in page is thrown, and must not become an error message.
+  const user = await requireUser();
   try {
-    const result = await (await documentStore()).createUpload(DEMO_USER_ID, "JPEG");
+    const result = await (await documentStore(user)).createUpload("JPEG");
     if (result.ok) return { status: "ready", target: result.value };
     return { status: "error", message: "Uploading needs the AWS backend. Set APPSYNC_URL in apps/web/.env.local." };
   } catch (error) {

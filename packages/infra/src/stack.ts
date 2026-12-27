@@ -6,6 +6,7 @@ import * as dynamodb from "aws-cdk-lib/aws-dynamodb";
 import * as iam from "aws-cdk-lib/aws-iam";
 import * as logs from "aws-cdk-lib/aws-logs";
 import type { Construct } from "constructs";
+import { SignIn } from "./auth";
 import { bundleResolver } from "./bundle";
 import { ExtractionPipeline } from "./extraction";
 import { ReminderPipeline } from "./reminders";
@@ -47,6 +48,7 @@ export function webOriginsFrom(value: unknown): string[] {
 
 export class JodMubMibStack extends Stack {
   readonly table: dynamodb.TableV2;
+  readonly signIn: SignIn;
   readonly api: appsync.GraphqlApi;
   readonly extraction: ExtractionPipeline;
   readonly reminders: ReminderPipeline;
@@ -67,12 +69,18 @@ export class JodMubMibStack extends Stack {
       removalPolicy: RemovalPolicy.DESTROY,
     });
 
+    const webOrigins = webOriginsFrom(this.node.tryGetContext("webOrigins"));
+    this.signIn = new SignIn(this, "SignIn", { webOrigins });
+
     this.api = new appsync.GraphqlApi(this, "Api", {
       name: "jodmubmib",
       definition: appsync.Definition.fromFile(path.join(here, "..", "schema.graphql")),
-      // IAM only: no API keys. Callers are server-side and sign requests with SigV4.
+      // Signed-in users only: AppSync checks the Cognito token before any resolver runs.
       authorizationConfig: {
-        defaultAuthorization: { authorizationType: appsync.AuthorizationType.IAM },
+        defaultAuthorization: {
+          authorizationType: appsync.AuthorizationType.USER_POOL,
+          userPoolConfig: { userPool: this.signIn.userPool },
+        },
       },
       // GraphqlApi always manages the log group through a deploy-time LogRetention function;
       // a separately declared LogGroup would collide with it.
@@ -114,7 +122,7 @@ export class JodMubMibStack extends Stack {
 
     this.extraction = new ExtractionPipeline(this, "Extraction", {
       table: this.table,
-      webOrigins: webOriginsFrom(this.node.tryGetContext("webOrigins")),
+      webOrigins,
     });
 
     // Mutation.createUpload signs an S3 upload policy, which needs SigV4 and therefore a Lambda:
@@ -145,6 +153,10 @@ export class JodMubMibStack extends Stack {
     this.reminders = new ReminderPipeline(this, "Reminders", { table: this.table });
 
     new CfnOutput(this, "GraphqlUrl", { value: this.api.graphqlUrl });
+    new CfnOutput(this, "SignInUrl", { value: this.signIn.domain.baseUrl() });
+    new CfnOutput(this, "UserPoolId", { value: this.signIn.userPool.userPoolId });
+    new CfnOutput(this, "WebClientId", { value: this.signIn.webClient.userPoolClientId });
+    new CfnOutput(this, "ScriptsClientId", { value: this.signIn.scriptsClient.userPoolClientId });
     new CfnOutput(this, "ApiId", { value: this.api.apiId });
     new CfnOutput(this, "TableName", { value: this.table.tableName });
     new CfnOutput(this, "UploadsBucketName", { value: this.extraction.bucket.bucketName });
