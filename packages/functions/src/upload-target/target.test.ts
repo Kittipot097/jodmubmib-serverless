@@ -10,13 +10,13 @@ const deps = (presign: Presign = async () => ({ url: "https://bucket.s3.amazonaw
   randomBytes: (n: number) => new Uint8Array(n).fill(7),
 });
 
-const event = (args: Record<string, unknown>) => ({ arguments: args, identity: {}, info: { fieldName: "createUpload" } });
+const event = (sub: string | undefined, args: Record<string, unknown>) => ({ arguments: args, identity: { sub }, info: { fieldName: "createUpload" } });
 
 describe("createUploadTarget", () => {
   it("picks a time-ordered id and signs a key the extract Lambda accepts", async () => {
     const presign = vi.fn<Presign>().mockResolvedValue({ url: "https://bucket.s3.amazonaws.com/", fields: { key: "k", Policy: "p" } });
 
-    const target = await createUploadTarget(event({ userId: "user_demo", imageType: "JPEG" }), deps(presign));
+    const target = await createUploadTarget(event("user_demo", { imageType: "JPEG" }), deps(presign));
 
     expect(target.documentId).toMatch(/^[0-9A-HJKMNP-TV-Z]{26}$/);
     expect(target.fields).toEqual([
@@ -36,16 +36,18 @@ describe("createUploadTarget", () => {
 
   it("signs PNG uploads with the PNG content type", async () => {
     const presign = vi.fn<Presign>().mockResolvedValue({ url: "u", fields: {} });
-    await createUploadTarget(event({ userId: "u1", imageType: "PNG" }), deps(presign));
+    await createUploadTarget(event("u1", { imageType: "PNG" }), deps(presign));
     expect(presign.mock.calls[0]?.[0]).toMatchObject({ contentType: "image/png", key: expect.stringMatching(/\.png$/) });
   });
 
   it.each([
-    ["a user id that would escape the prefix", { userId: "../other", imageType: "JPEG" }],
-    ["an image type the pipeline cannot screen", { userId: "u1", imageType: "WEBP" }],
-    ["missing arguments", {}],
-  ])("rejects %s", async (_case, args) => {
-    await expect(createUploadTarget(event(args), deps())).rejects.toThrow(BadRequestError);
+    ["a user id that would escape the prefix", "../other", { imageType: "JPEG" }],
+    ["an image type the pipeline cannot screen", "u1", { imageType: "WEBP" }],
+    ["missing arguments", "u1", {}],
+    ["a caller without an identity", undefined, { imageType: "JPEG" }],
+    ["a user id passed as an argument instead", undefined, { userId: "u1", imageType: "JPEG" }],
+  ])("rejects %s", async (_case, sub, args) => {
+    await expect(createUploadTarget(event(sub, args), deps())).rejects.toThrow(BadRequestError);
   });
 });
 

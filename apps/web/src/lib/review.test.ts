@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ReceiptDocument } from "@jodmubmib/domain";
-import { createInMemoryStore, type DocumentStore } from "./document-store";
+import { createInMemoryStores, type DocumentStore } from "./document-store";
 import { confirmReview, parseReviewInput, type ReviewInput } from "./review";
 
 const NOW = new Date("2026-12-03T10:00:00.000Z");
@@ -47,41 +47,41 @@ describe("parseReviewInput", () => {
 
 describe("confirmReview", () => {
   it("confirms, persists, and keeps the extracted line items", async () => {
-    const store = createInMemoryStore([needsReview]);
-    const r = await confirmReview(store, "u1", "d1", input, NOW);
+    const store = createInMemoryStores([needsReview])("u1");
+    const r = await confirmReview(store, "d1", input, NOW);
     expect(r.ok).toBe(true);
-    const saved = await store.get("u1", "d1");
+    const saved = await store.get("d1");
     expect(saved).toMatchObject({ status: "confirmed", confirmedAt: NOW.toISOString() });
     if (saved?.status === "confirmed") expect(saved.data.items).toHaveLength(1);
   });
 
   it("does not leak another user's document", async () => {
-    const store = createInMemoryStore([needsReview]);
-    expect(await confirmReview(store, "someone-else", "d1", input, NOW)).toEqual({
+    const store = createInMemoryStores([needsReview])("someone-else");
+    expect(await confirmReview(store, "d1", input, NOW)).toEqual({
       ok: false,
       error: { kind: "not_found" },
     });
   });
 
   it("rejects a second confirmation", async () => {
-    const store = createInMemoryStore([needsReview]);
-    await confirmReview(store, "u1", "d1", input, NOW);
-    const again = await confirmReview(store, "u1", "d1", input, NOW);
+    const store = createInMemoryStores([needsReview])("u1");
+    await confirmReview(store, "d1", input, NOW);
+    const again = await confirmReview(store, "d1", input, NOW);
     expect(again).toEqual({ ok: false, error: { kind: "invalid_transition", from: "confirmed", to: "confirmed" } });
   });
 
   it("requires mileage before confirming", async () => {
-    const store = createInMemoryStore([needsReview]);
-    const r = await confirmReview(store, "u1", "d1", { ...input, mileage: "" }, NOW);
+    const store = createInMemoryStores([needsReview])("u1");
+    const r = await confirmReview(store, "d1", { ...input, mileage: "" }, NOW);
     expect(r).toEqual({ ok: false, error: { kind: "missing_required_field", field: "mileage" } });
-    expect((await store.get("u1", "d1"))?.status).toBe("needs_review");
+    expect((await store.get("d1"))?.status).toBe("needs_review");
   });
 
   it("lists only the caller's documents, newest first", async () => {
     const older: ReceiptDocument = { ...needsReview, id: "d0", uploadedAt: "2026-11-01T00:00:00.000Z" };
     const other: ReceiptDocument = { ...needsReview, id: "dx", userId: "u2" };
-    const store = createInMemoryStore([older, needsReview, other]);
-    expect((await store.list("u1")).map((d) => d.id)).toEqual(["d1", "d0"]);
+    const store = createInMemoryStores([older, needsReview, other])("u1");
+    expect((await store.list()).map((d) => d.id)).toEqual(["d1", "d0"]);
   });
 
   it("reports a conflict when another request confirmed the receipt between read and write", async () => {
@@ -93,14 +93,14 @@ describe("confirmReview", () => {
       nextReminder: async () => null,
       createUpload: async () => ({ ok: false, error: { kind: "uploads_unavailable" } }),
     };
-    expect(await confirmReview(racing, "u1", "d1", input, NOW)).toEqual({ ok: false, error: { kind: "conflict" } });
+    expect(await confirmReview(racing, "d1", input, NOW)).toEqual({ ok: false, error: { kind: "conflict" } });
   });
 });
 
 describe("in-memory saveConfirmation", () => {
   it("refuses to overwrite a document that is no longer needs_review, like the DynamoDB condition", async () => {
-    const store = createInMemoryStore([needsReview]);
-    const r = await confirmReview(store, "u1", "d1", input, NOW);
+    const store = createInMemoryStores([needsReview])("u1");
+    const r = await confirmReview(store, "d1", input, NOW);
     if (!r.ok) throw new Error("first confirm should succeed");
     expect(await store.saveConfirmation(r.value)).toEqual({ ok: false, error: { kind: "conflict" } });
     expect(await store.saveConfirmation({ ...r.value, userId: "u2" })).toEqual({ ok: false, error: { kind: "conflict" } });
@@ -109,12 +109,13 @@ describe("in-memory saveConfirmation", () => {
 
 describe("in-memory nextReminder", () => {
   it("follows the confirmed receipt with the highest mileage, per user", async () => {
-    const store = createInMemoryStore([needsReview, { ...needsReview, id: "d2", userId: "u2" }]);
-    expect(await store.nextReminder("u1")).toBeNull();
+    const stores = createInMemoryStores([needsReview, { ...needsReview, id: "d2", userId: "u2" }]);
+    const store = stores("u1");
+    expect(await store.nextReminder()).toBeNull();
 
-    const r = await confirmReview(store, "u1", "d1", input, NOW);
+    const r = await confirmReview(store, "d1", input, NOW);
     if (!r.ok) throw new Error("confirm should succeed");
-    expect(await store.nextReminder("u1")).toMatchObject({ sourceDocumentId: "d1", dueMileage: 50_100 });
-    expect(await store.nextReminder("u2")).toBeNull();
+    expect(await store.nextReminder()).toMatchObject({ sourceDocumentId: "d1", dueMileage: 50_100 });
+    expect(await stores("u2").nextReminder()).toBeNull();
   });
 });

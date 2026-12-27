@@ -37,7 +37,7 @@ flowchart LR
   end
 
   subgraph aws["AWS · one CDK stack"]
-    api["AppSync GraphQL<br/>IAM auth, JS resolvers"]
+    api["AppSync GraphQL<br/>Cognito auth, JS resolvers"]
     sign["λ upload-target<br/>signs a presigned POST"]
     s3[("S3<br/>uploads/")]
     s3events["EventBridge<br/>default bus"]
@@ -52,7 +52,7 @@ flowchart LR
   end
 
   browser --> rsc & actions
-  rsc -- "queries, SigV4" --> api
+  rsc -- "queries, user's token" --> api
   actions -- "confirmDocument, createUpload" --> api
   api -- "JS resolvers" --> table
   api -- "createUpload" --> sign
@@ -70,7 +70,7 @@ The image never passes through the Next.js server: the server asks AppSync for a
 POST, and the browser sends the photo straight to S3. The web app talks to AWS only through
 AppSync, behind a `DocumentStore` port
 ([`apps/web/src/lib/document-store.ts`](apps/web/src/lib/document-store.ts)). Its two adapters
-are AppSync (requests signed with SigV4) and in-memory sample data, and both enforce the same
+are AppSync (requests carry the signed-in user's token) and in-memory sample data, and both enforce the same
 rule: a confirmation is saved only if the receipt is still waiting for review.
 
 ### One receipt, end to end
@@ -182,7 +182,10 @@ docs/adr            Architecture Decision Records
   [docs/data-model.md](docs/data-model.md); lifecycle rules are enforced again at write time with
   DynamoDB condition expressions, so concurrent requests cannot break them
   ([ADR 0002](docs/adr/0002-single-table-dynamodb.md)).
-- **Least privilege by default.** The API accepts only IAM-signed requests. Each role is limited
+- **The API knows who is asking.** AppSync verifies the user's Cognito token and the resolvers take
+  the user id from it. No field accepts a user id, and the web server has no credentials of its own
+  ([ADR 0008](docs/adr/0008-sign-in-with-cognito.md)).
+- **Least privilege by default.** Each role is limited
   to the actions its code uses, and the stack tests assert the exact lists
   ([ADR 0003](docs/adr/0003-appsync-js-resolvers-and-iam-auth.md)).
 
@@ -197,14 +200,15 @@ docs/adr            Architecture Decision Records
 | [0005](docs/adr/0005-reminders-from-domain-events.md) | Reminders from domain events (DynamoDB Streams → EventBridge) |
 | [0006](docs/adr/0006-browser-uploads-and-guardrail.md) | Browser uploads with presigned POST, and a Bedrock Guardrail around extraction |
 | [0007](docs/adr/0007-working-with-ai-coding-tools.md) | Working with AI coding tools: where they helped, where they misled, and the rules that came out of it |
+| [0008](docs/adr/0008-sign-in-with-cognito.md) | Sign-in with Cognito; the API takes the user id from the token |
 
 ## Known limits
 
 These are deliberate scope cuts for a portfolio slice:
 
-- **No sign-in yet.** Every request acts as one demo user (`DEMO_USER_ID`). The API already takes
-  the user id as an argument and every key is scoped to it, so adding Cognito changes who supplies
-  the id, not the data model.
+- **Accounts are by invitation.** There is no self-registration, and signing out leaves an access
+  token that was already issued valid for up to an hour
+  ([ADR 0008](docs/adr/0008-sign-in-with-cognito.md)).
 - **The eval is small.** Six clean, synthetic receipts make a regression check for the prompt and
   schema, not a measure of accuracy on real photos. The review step exists because the model will
   be wrong sometimes.
@@ -249,7 +253,7 @@ pnpm --filter @jodmubmib/infra exec cdk bootstrap
 # CDK lists the IAM changes and asks you to confirm them.
 pnpm --filter @jodmubmib/infra run deploy
 
-pnpm --filter @jodmubmib/infra smoke          # seed demo data and exercise every access pattern via AppSync
+pnpm --filter @jodmubmib/infra smoke          # sign in two temporary users, exercise every access pattern, check they are kept apart
 pnpm --filter @jodmubmib/infra extract-smoke  # upload test images and check extraction, duplicates, failures
 pnpm --filter @jodmubmib/infra reminder-smoke # confirm a receipt, watch the reminder arrive, replay the event
 pnpm --filter @jodmubmib/infra upload-smoke   # upload like the browser, test the signed policy, CORS and the Guardrail
@@ -257,11 +261,17 @@ pnpm --filter @jodmubmib/infra test:evaluate  # run the resolvers in AppSync's o
 pnpm --filter @jodmubmib/functions eval       # score extraction on the synthetic receipts (calls Bedrock)
 ```
 
-To use the deployed API from the web app, copy the stack's `GraphqlUrl` output into
-`apps/web/.env.local` (see [`.env.example`](apps/web/.env.example)) and run `pnpm dev`. Requests
-are signed with your AWS credentials. Every fresh deploy gets a new URL, so update it after one.
+To use the deployed API from the web app, copy the stack outputs listed in
+[`.env.example`](apps/web/.env.example) into `apps/web/.env.local`, create an account for yourself,
+and run `pnpm dev`. Cognito e-mails a temporary password. Every fresh deploy gets new outputs and an
+empty user pool, so repeat both after one.
 
-The bucket accepts browser uploads from `http://localhost:3000` only. To serve the web app from
+```bash
+aws cognito-idp admin-create-user --region ap-southeast-1 --user-pool-id <UserPoolId> \
+  --username you@example.com --user-attributes Name=email,Value=you@example.com Name=email_verified,Value=true
+```
+
+Sign-in and browser uploads work from `http://localhost:3000` only. To serve the web app from
 another address, deploy with `-c webOrigins='["https://your.domain"]'`.
 
 Everything is on-demand or free-tier sized; an idle deployment costs close to nothing. To remove
@@ -271,7 +281,7 @@ it:
 pnpm --filter @jodmubmib/infra destroy        # asks to confirm; add --force (no `--`) in scripts
 ```
 
-Destroy deletes the table, the bucket with its objects, the queues, the Guardrail and the
+Destroy deletes the user pool, the table, the bucket with its objects, the queues, the Guardrail and the
 function logs. It leaves the log groups of AppSync and of CDK's own helper functions: two of
 those never expire. Delete them by hand if you want the account clean:
 
@@ -291,7 +301,8 @@ CI (`.github/workflows/ci.yml`) runs on every pull request and every push to `ma
   is off in `packages/infra` only, because `aws-cdk-lib`'s types do not support it.
 - Vitest with coverage thresholds: 90% lines on the domain, functions and infra packages.
 - A production build, and `cdk synth` with CDK assertion tests on the template.
-- Playwright against the production build: keyboard paths, and axe in light and dark mode.
+- Playwright against the production build: keyboard paths, axe in light and dark mode, and the
+  sign-in flow against a local stand-in for Cognito and AppSync.
 
 Commits follow [Conventional Commits](https://www.conventionalcommits.org/).
 
@@ -307,8 +318,10 @@ Commits follow [Conventional Commits](https://www.conventionalcommits.org/).
 | 4a | Accessibility checks in CI: keyboard paths and axe (WCAG 2.2 AA) in Playwright, light and dark | ✅ done |
 | 4b | Architecture diagrams, README for a first-time reader | ✅ done |
 | 4c | ADR: where AI coding tools helped and where they misled | ✅ done |
+| 5a | Package the web app for Amplify Hosting | ✅ done |
+| 5b | Sign-in with Cognito; the API takes the user from the token | 🚧 built and tested locally, not deployed yet |
 
-Each step was deployed and checked against the live stack before the next one started.
+Steps 1 to 4 were each deployed and checked against the live stack before the next one started.
 On 2026-12-14 the stack was destroyed and deployed again by following this README alone; what
 that run found is in [ADR 0007](docs/adr/0007-working-with-ai-coding-tools.md).
 

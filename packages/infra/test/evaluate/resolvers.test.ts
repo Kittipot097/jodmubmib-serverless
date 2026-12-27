@@ -22,6 +22,7 @@ async function evaluate(
   resolver: string,
   fn: "request" | "response",
   context: { arguments: object; result?: unknown; error?: { message: string; type: string } },
+  sub: string | null = "user_demo",
 ): Promise<Evaluation> {
   const code = bundleResolver(path.join(import.meta.dirname, "../../src/resolvers", `${resolver}.ts`));
   const out = await client.send(
@@ -29,7 +30,7 @@ async function evaluate(
       runtime: { name: "APPSYNC_JS", runtimeVersion: "1.0.0" },
       code,
       function: fn,
-      context: JSON.stringify(context),
+      context: JSON.stringify({ ...context, identity: sub === null ? null : { sub } }),
     }),
   );
   if (out.error?.codeErrors?.length) throw new Error(`code error: ${JSON.stringify(out.error.codeErrors)}`);
@@ -44,7 +45,6 @@ if (needsReview?.status !== "needs_review") throw new Error("fixture missing");
 const itemOf = (doc: object) => ({ ...doc, PK: userPk("user_demo"), SK: "DOC#x", entity: "Document" });
 
 const confirmArgs = {
-  userId: "user_demo",
   id: DEMO_IDS.needsReview,
   data: {
     serviceDate: "2026-11-28",
@@ -54,9 +54,20 @@ const confirmArgs = {
 };
 
 describe.runIf(enabled)("APPSYNC_JS runtime", () => {
+  it.each(["Query.documents", "Query.document", "Query.nextReminder", "Mutation.confirmDocument"])(
+    "%s refuses a caller without an identity, and ignores a userId argument",
+    async (resolver) => {
+      const anonymous = await evaluate(resolver, "request", { arguments: confirmArgs }, null);
+      expect(anonymous.error).toMatch(/unauthorized/i);
+      const spoofed = await evaluate(resolver, "request", { arguments: { ...confirmArgs, userId: "victim" } }, "u1");
+      expect(JSON.stringify(spoofed.result)).toContain(userPk("u1"));
+      expect(JSON.stringify(spoofed.result)).not.toContain("victim");
+    },
+  );
+
   describe("Query.documents", () => {
     it("queries one user's partition for documents, newest first", async () => {
-      const { result } = await evaluate("Query.documents", "request", { arguments: { userId: "user_demo" } });
+      const { result } = await evaluate("Query.documents", "request", { arguments: {} });
       expect(result).toMatchObject({
         operation: "Query",
         scanIndexForward: false,
@@ -73,7 +84,7 @@ describe.runIf(enabled)("APPSYNC_JS runtime", () => {
 
     it("maps items to GraphQL types and passes the page token through", async () => {
       const { result } = await evaluate("Query.documents", "response", {
-        arguments: { userId: "user_demo" },
+        arguments: {},
         result: { items: sampleDocuments.map(itemOf), nextToken: "next" },
       });
       expect(result).toMatchObject({
@@ -89,7 +100,7 @@ describe.runIf(enabled)("APPSYNC_JS runtime", () => {
 
   describe("Query.document", () => {
     it("gets the item by the caller's partition and the document id", async () => {
-      const { result } = await evaluate("Query.document", "request", { arguments: { userId: "u1", id: DEMO_IDS.needsReview } });
+      const { result } = await evaluate("Query.document", "request", { arguments: { id: DEMO_IDS.needsReview } }, "u1");
       expect(result).toMatchObject({
         operation: "GetItem",
         key: { PK: { S: userPk("u1") }, SK: { S: documentSk(DEMO_IDS.needsReview) } },
@@ -98,7 +109,7 @@ describe.runIf(enabled)("APPSYNC_JS runtime", () => {
 
     it("returns null when the item does not exist", async () => {
       const { result, error } = await evaluate("Query.document", "response", {
-        arguments: { userId: "u1", id: "missing" },
+        arguments: { id: "missing" },
         result: null,
       });
       expect(error).toBeUndefined();
@@ -108,7 +119,7 @@ describe.runIf(enabled)("APPSYNC_JS runtime", () => {
 
   describe("Query.nextReminder", () => {
     it("reads the last reminder key in the user's partition (highest due mileage)", async () => {
-      const { result } = await evaluate("Query.nextReminder", "request", { arguments: { userId: "user_demo" } });
+      const { result } = await evaluate("Query.nextReminder", "request", { arguments: {} });
       expect(result).toMatchObject({
         operation: "Query",
         scanIndexForward: false,

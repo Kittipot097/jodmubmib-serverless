@@ -4,7 +4,8 @@ import type { ReceiptDocument } from "@jodmubmib/domain";
 import { AutoRefresh } from "@/components/AutoRefresh";
 import { StatusBadge } from "@/components/StatusBadge";
 import { UploadForm } from "@/components/UploadForm";
-import { DEMO_USER_ID, documentStore } from "@/lib/document-store";
+import { requireUser } from "@/lib/auth/session";
+import { documentStore } from "@/lib/document-store";
 import { isProcessing, parseDocumentId } from "@/lib/upload";
 
 // Server Component: data is fetched on the server. Only the upload form and the refresher ship JS.
@@ -12,8 +13,8 @@ export default async function HomePage({ searchParams }: PageProps<"/">) {
   // Render per request: the data lives in DynamoDB, not in the build output.
   await connection();
   const justUploaded = parseDocumentId((await searchParams).uploaded);
-  const store = await documentStore();
-  const [docs, next] = await Promise.all([store.list(DEMO_USER_ID), store.nextReminder(DEMO_USER_ID)]);
+  const store = await documentStore(await requireUser());
+  const [docs, next] = await Promise.all([store.list(), store.nextReminder()]);
   const processing = isProcessing(docs, justUploaded);
   const arriving = justUploaded !== null && !docs.some((d) => d.id === justUploaded);
 

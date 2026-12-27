@@ -3,19 +3,18 @@
 import { util, type Context } from "@aws-appsync/utils";
 import * as ddb from "@aws-appsync/utils/dynamodb";
 import { REMINDER_PREFIX, userPk, type TableKey } from "@jodmubmib/domain/table";
+import { callerId } from "./caller";
 import { toGqlReminder, type ReminderItem } from "./mapping";
 
-type Args = { userId: string };
-
-export function request(ctx: Context<Args>) {
+export function request(ctx: Context) {
   return ddb.query<TableKey>({
-    query: { PK: { eq: userPk(ctx.args.userId) }, SK: { beginsWith: REMINDER_PREFIX } },
+    query: { PK: { eq: userPk(callerId(ctx)) }, SK: { beginsWith: REMINDER_PREFIX } },
     scanIndexForward: false,
     limit: 1,
   });
 }
 
-export function response(ctx: Context<Args, object, object, object, { items: ReminderItem[] }>) {
+export function response(ctx: Context<object, object, object, object, { items: ReminderItem[] }>) {
   if (ctx.error) util.error(ctx.error.message, ctx.error.type);
   const item = ctx.result.items[0];
   return item ? toGqlReminder(item) : null;

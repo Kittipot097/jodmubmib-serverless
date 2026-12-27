@@ -47,12 +47,21 @@ describe("table", () => {
 });
 
 describe("GraphQL API", () => {
-  it("accepts only IAM-signed requests", () => {
+  it("accepts only requests with a token from the user pool", () => {
     template.hasResourceProperties("AWS::AppSync::GraphQLApi", {
-      AuthenticationType: "AWS_IAM",
+      AuthenticationType: "AMAZON_COGNITO_USER_POOLS",
+      UserPoolConfig: Match.objectLike({ DefaultAction: "ALLOW", UserPoolId: Match.anyValue() }),
       AdditionalAuthenticationProviders: Match.absent(),
     });
     template.resourceCountIs("AWS::AppSync::ApiKey", 0);
+  });
+
+  it("has no field that takes a user id: the caller is always the user in the token", () => {
+    const schema = readFileSync(path.join(import.meta.dirname, "..", "schema.graphql"), "utf8");
+    expect(schema.replace(/#.*$/gm, "")).not.toMatch(/userId\s*:/);
+    for (const r of Object.values(template.findResources("AWS::AppSync::Resolver"))) {
+      expect(String(r.Properties.Code)).not.toContain("args.userId");
+    }
   });
 
   it("gives the data source only the DynamoDB actions the resolvers use", () => {
@@ -70,7 +79,7 @@ describe("GraphQL API", () => {
     const schema = readFileSync(path.join(import.meta.dirname, "..", "schema.graphql"), "utf8");
     const rootFields = ["Query", "Mutation"].flatMap((type) => {
       const body = schema.split(`type ${type} {`)[1]?.split("\n}")[0] ?? "";
-      return [...body.matchAll(/^\s{2}(\w+)\(/gm)].map((m) => `${type}.${m[1]}`);
+      return [...body.matchAll(/^\s{2}(\w+)[(:]/gm)].map((m) => `${type}.${m[1]}`);
     });
     const name = (r: (typeof all)[number]) => `${r.Properties.TypeName}.${r.Properties.FieldName}`;
 
@@ -83,6 +92,42 @@ describe("GraphQL API", () => {
       // Local modules are inlined; AppSync cannot resolve relative imports.
       expect(r.Properties.Code).not.toMatch(/from "\.\.?\//);
     }
+  });
+});
+
+describe("sign-in", () => {
+  const client = (name: string) => {
+    const found = Object.entries(template.findResources("AWS::Cognito::UserPoolClient")).filter(([id]) => id.includes(name));
+    expect(found).toHaveLength(1);
+    return found[0]?.[1].Properties as Record<string, unknown>;
+  };
+
+  it("lets only an administrator create accounts", () => {
+    template.hasResourceProperties("AWS::Cognito::UserPool", {
+      AdminCreateUserConfig: { AllowAdminCreateUserOnly: true },
+      UsernameAttributes: ["email"],
+    });
+  });
+
+  it("gives the web app the code flow only, on its own addresses, without a secret", () => {
+    const web = client("Web");
+    expect(web).toMatchObject({
+      GenerateSecret: false,
+      AllowedOAuthFlows: ["code"],
+      AllowedOAuthScopes: ["openid"],
+      CallbackURLs: ["http://localhost:3000/auth/callback"],
+      LogoutURLs: ["http://localhost:3000/sign-in"],
+      EnableTokenRevocation: true,
+      PreventUserExistenceErrors: "ENABLED",
+    });
+    // Left out, Cognito would also enable SRP password sign-in for this client.
+    expect(web.ExplicitAuthFlows).toEqual(["ALLOW_REFRESH_TOKEN_AUTH"]);
+  });
+
+  it("lets the smoke scripts sign in only through the admin API, which needs AWS credentials", () => {
+    const scripts = client("Scripts");
+    expect(scripts.ExplicitAuthFlows).toEqual(["ALLOW_ADMIN_USER_PASSWORD_AUTH", "ALLOW_REFRESH_TOKEN_AUTH"]);
+    expect(scripts.AllowedOAuthFlowsUserPoolClient).toBe(false);
   });
 });
 
